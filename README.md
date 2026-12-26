@@ -30,7 +30,7 @@ A lightweight, zero-dependency Windows terminal launcher for running local `.ggu
 - **One-Click Runtime & Model Installers**:
   - `download-runtime.ps1` fetches the latest Windows `llama.cpp` **Vulkan GPU** and/or **CPU** builds directly from GitHub Releases.
   - `download-models.ps1` downloads curated `Q4_K_M` models from Hugging Face with resumable `curl.exe` transfers.
-- **Instant-Launch Menu with Shortcuts**: Pick a model number to launch immediately — or press `[M]` to cycle compute modes (`Auto / CPU / Hybrid / GPU`), `[B]` to benchmark & auto-detect your best hardware, `[D]` to download models, and `[R]` to install/update runtimes.
+- **Instant-Launch Menu with Top Compute Bar**: Switch directly between **`[A]` Auto**, **`[C]` CPU**, **`[H]` Hybrid**, **`[G]` GPU**, and **`[B]` Benchmark** right at the top of the menu, or press `[D]` to download models and `[R]` to install/update runtimes.
 - **Organized Model Catalog + Auto-Discovery**: Groups models into **Standard (`censored`)** and **Uncensored (`uncensored`)** sections. Any extra `.gguf` file dropped into the folder is detected automatically.
 - **Live SSE Streaming with `<think>` Suppression**: Streams tokens live, tracks **TTFT** (*Time to First Token*), and strips leading `<think>...</think>` blocks cleanly.
 - **KV-Cache-Friendly Session Memory & Multi-Instance Safety**: Pins facts via `/mem`, compacts older turns only at 80% context, keeps the system prompt immutable to preserve KV cache hits, and uses **per-port temp files** (`server_out_<port>.tmp`, `server_err_<port>.tmp`, `memoria_sessao_<port>.tmp`) so multiple instances never collide.
@@ -39,8 +39,8 @@ A lightweight, zero-dependency Windows terminal launcher for running local `.ggu
 
 ## Screenshots
 
-### Model Launcher Menu (Auto Cores & Smart Backend)
-Displays auto-detected CPU topology, free RAM, GPU classification (`integrated` / `discrete`), installed runtimes (`CPU + Vulkan`), active mode from `hardware_profile.json`, all 11 models, and 1-key shortcuts (`[M]`, `[B]`, `[D]`).
+### Model Launcher Menu (Top Compute Selector & Auto Cores)
+Displays auto-detected CPU topology, free RAM, GPU classification (`integrated` / `discrete`), installed runtimes (`CPU + Vulkan`), active mode from `hardware_profile.json`, a direct top-bar selector (`[A] Auto`, `[C] CPU`, `[H] Hybrid`, `[G] GPU`, `[B] Benchmark`), and all 11 models.
 
 ![Model Launcher Menu](docs/screenshots/menu.png)
 
@@ -128,7 +128,7 @@ Measured on **11th Gen Intel Core i5-1135G7 (4C/8T)**, **7.7 GB RAM**, **Intel I
 | GPU (Full) | Vulkan | `99` | `12.43 s` | `43.1 t/s` | `13.2 t/s` | `8.94 s` | `1441 MB` |
 
 > [!NOTE]
-> **AC vs Battery takeaway on integrated GPUs:** On **AC power**, Vulkan `GPU (Full)` jumps nearly **3× faster** in prompt processing (`43.1` → `123.7 t/s`) and **3.2× faster** to load (`12.43 s` → `3.87 s`) while using **~266 MB less process RAM** than CPU. However, because `Hybrid (14/28)` only beats CPU by **2.1%** on AC (**0.4%** on battery) while taking **2.1× longer to load**, `benchmark-hardware.ps1` uses a smart iGPU threshold (`5%` on AC / `10%` on battery) and recommends **CPU** for the snappiest startup. On **discrete GPUs** (NVIDIA/AMD/Arc) or stronger APUs where GPU wins decisively, it automatically selects **Hybrid** or **Full GPU** — and you can press `[M]` anytime to switch modes manually.
+> **AC vs Battery takeaway on integrated GPUs:** On **AC power**, Vulkan `GPU (Full)` jumps nearly **3× faster** in prompt processing (`43.1` → `123.7 t/s`) and **3.2× faster** to load (`12.43 s` → `3.87 s`) while using **~266 MB less process RAM** than CPU. However, because `Hybrid (14/28)` only beats CPU by **2.1%** on AC (**0.4%** on battery) while taking **2.1× longer to load**, `benchmark-hardware.ps1` uses a smart iGPU threshold (`5%` on AC / `10%` on battery) and recommends **CPU** for the snappiest startup. On **discrete GPUs** (NVIDIA/AMD/Arc) or stronger APUs where GPU wins decisively, it automatically selects **Hybrid** or **Full GPU** — and you can press `[A]`, `[C]`, `[H]`, or `[G]` in the top menu bar anytime to switch modes directly.
 
 ### CPU Model Comparison (Measured on Auto Threads `-t 4 -tb 8`)
 
@@ -179,7 +179,10 @@ All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf`
 | Key | Action |
 | :---: | --- |
 | `1–N` | Launch the selected model immediately with auto cores and active mode |
-| `M` | Cycle compute mode: `Auto` → `CPU` → `Hybrid` → `GPU` |
+| `A` | Select **Auto** mode (uses `hardware_profile.json` or smart detection) |
+| `C` | Select **CPU** mode (`-ngl 0`) |
+| `H` | Select **Hybrid** mode (CPU + ~50% GPU offload) |
+| `G` | Select **GPU (Full)** mode (`-ngl 99`) |
 | `B` | Run `benchmark-hardware.ps1` and auto-detect the best mode/cores for this PC |
 | `D` | Launch `download-models.ps1` and refresh the model list |
 | `R` | Launch `download-runtime.ps1` to install/update CPU or Vulkan GPU runtimes |
@@ -239,7 +242,7 @@ flowchart TD
     A["run.bat (UTF-8, smart pause)"] --> B["Auto-detect CPU cores/threads, RAM, GPU type & runtimes"]
     B --> C["Load hardware_profile.json (if benchmarked)"]
     C --> D["Catalog + auto-discover *.gguf"]
-    D --> E["Instant Menu (1-N, [M] Mode, [B] Benchmark, [D] Download)"]
+    D --> E["Top-Bar Menu (1-N, A/C/H/G Mode, B Benchmark, D/R)"]
     E -->|"[B]"| F["benchmark-hardware.ps1 (<=30s: CPU vs Hybrid vs GPU)"]
     F --> C
     E -->|"1-N"| G["Pick free port & per-port *.tmp logs"]

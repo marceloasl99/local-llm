@@ -418,6 +418,33 @@ function Show-MenuGroup {
     }
 }
 
+function Show-ComputeModeBar {
+    param([string]$CurrentMode, $AutoPlan)
+    $hNgl = Get-ProfileHybridNgl
+    $gpuAvail = ($null -ne $gpuRuntimeExe)
+
+    $items = @(
+        @{ Key = "auto";   Text = ("[A] Auto ({0})" -f $AutoPlan.Label); Avail = $true },
+        @{ Key = "cpu";    Text = "[C] CPU";                             Avail = $true },
+        @{ Key = "hybrid"; Text = ("[H] Hybrid (ngl={0})" -f $hNgl);     Avail = $gpuAvail },
+        @{ Key = "gpu";    Text = "[G] GPU (Full)";                      Avail = $gpuAvail }
+    )
+
+    Write-Host "  Compute: " -NoNewline -ForegroundColor Gray
+    foreach ($it in $items) {
+        if ($CurrentMode -eq $it.Key) {
+            Write-Host ("*" + $it.Text) -NoNewline -ForegroundColor Yellow
+        } elseif ($it.Avail) {
+            Write-Host (" " + $it.Text) -NoNewline -ForegroundColor White
+        } else {
+            Write-Host (" " + $it.Text) -NoNewline -ForegroundColor DarkGray
+        }
+        Write-Host "   " -NoNewline
+    }
+    Write-Host "|   " -NoNewline -ForegroundColor DarkGray
+    Write-Host "[B] Benchmark" -ForegroundColor Cyan
+}
+
 function Show-Help {
     Write-Host "--- In-Chat Commands ---" -ForegroundColor Cyan
     Write-Host "  /help              Show this command list" -ForegroundColor Gray
@@ -585,9 +612,10 @@ while (-not $exitApp) {
             if (Test-Path -LiteralPath (Join-Path $baseDir $m.File)) { $installedCount++ }
         }
         $plan = Resolve-ComputePlan -RequestedMode $computeMode
-        $modeLabelCap = $computeMode.Substring(0, 1).ToUpperInvariant() + $computeMode.Substring(1)
+        $autoPlan = Resolve-ComputePlan -RequestedMode "auto"
         $gpuHdr = if ($gpuName) { "$gpuName ($gpuType)" } else { "None detected" }
         $sep = "=" * 96
+        $dash = "-" * 96
 
         $modeBadge = $plan.Source
         if ($computeMode -eq "auto" -and $hwProfile -and $null -ne $hwProfile.recommended_gen_tps -and $null -ne $hwProfile.recommended_prompt_tps) {
@@ -600,8 +628,9 @@ while (-not $exitApp) {
         Write-Host "                          LOCAL LLAMA-SERVER  |  MODEL LAUNCHER" -ForegroundColor Cyan
         Write-Host ("       CPU: {0} cores / {1} threads (auto: {2} gen / {3} batch)  |  Ctx: {4}{5}" -f $physicalCores, $maxThreads, $threadsGen, $threadsBatch, $ctxSize, $ramInfoTxt) -ForegroundColor DarkCyan
         Write-Host ("       GPU: {0}  |  Runtimes: {1}" -f $gpuHdr, $runtimesTxt) -ForegroundColor DarkCyan
-        Write-Host ("       Mode: {0} -> {1} ({2})" -f $modeLabelCap, $plan.Label, $modeBadge) -ForegroundColor DarkCyan
-        Write-Host ("       Models: {0}/{1} installed" -f $installedCount, $modelos.Count) -ForegroundColor DarkCyan
+        Write-Host ("       Active: {0} ({1})  |  Models: {2}/{3} installed" -f $plan.Label, $modeBadge, $installedCount, $modelos.Count) -ForegroundColor DarkCyan
+        Write-Host $dash -ForegroundColor DarkCyan
+        Show-ComputeModeBar -CurrentMode $computeMode -AutoPlan $autoPlan
         Write-Host $sep -ForegroundColor Cyan
 
         if (-not $hwProfile) {
@@ -612,20 +641,37 @@ while (-not $exitApp) {
         Show-MenuGroup -List $modelos -Title "Uncensored Models (abliterated / Dolphin)" -TitleColor "Magenta" -Filter "uncensored"
 
         Write-Host ""
-        Write-Host ("  [ M] Compute Mode: {0} (cycles Auto / CPU / Hybrid / GPU)" -f $modeLabelCap) -ForegroundColor Yellow
-        Write-Host "  [ B] Benchmark & Auto-Detect Best Hardware (CPU / Hybrid / GPU)" -ForegroundColor Cyan
-        Write-Host "  [ D] Download Models (download-models.ps1)" -ForegroundColor DarkCyan
-        Write-Host "  [ R] Install / Update Runtime (download-runtime.ps1)" -ForegroundColor DarkCyan
-        Write-Host "  [ 0] Exit" -ForegroundColor DarkGray
+        Write-Host $dash -ForegroundColor DarkCyan
+        Write-Host "  [ D] Download Models (download-models.ps1)   [ R] Install/Update Runtime   [ 0] Exit" -ForegroundColor DarkCyan
         Write-Host $sep -ForegroundColor Cyan
         Write-Host ""
 
-        $choice = Read-Host "Select option (1-$($modelos.Count), M, B, D, R, or 0 to exit)"
+        $choice = Read-Host "Select model (1-$($modelos.Count)) or action (A/C/H/G, B, D, R, 0)"
         if ($null -eq $choice) { $exitApp = $true; break }
         $cTrim = $choice.Trim()
         $cUp   = $cTrim.ToUpperInvariant()
 
         if ($cUp -eq "0") { $exitApp = $true; break }
+        if ($cUp -eq "A") { $computeMode = "auto"; continue }
+        if ($cUp -eq "C") { $computeMode = "cpu"; continue }
+        if ($cUp -eq "H") {
+            if ($gpuRuntimeExe) {
+                $computeMode = "hybrid"
+            } else {
+                Write-Host "No GPU runtime installed. Press [R] to install Vulkan GPU runtime." -ForegroundColor Yellow
+                Start-Sleep -Seconds 2
+            }
+            continue
+        }
+        if ($cUp -eq "G") {
+            if ($gpuRuntimeExe) {
+                $computeMode = "gpu"
+            } else {
+                Write-Host "No GPU runtime installed. Press [R] to install Vulkan GPU runtime." -ForegroundColor Yellow
+                Start-Sleep -Seconds 2
+            }
+            continue
+        }
         if ($cUp -eq "M") {
             $cycle = @("auto", "cpu", "hybrid", "gpu")
             $curPos = [Array]::IndexOf($cycle, $computeMode)
@@ -686,7 +732,7 @@ while (-not $exitApp) {
                 Start-Sleep -Seconds 2
             }
         } else {
-            Write-Host "Invalid option. Enter 1-$($modelos.Count), M, B, D, R, or 0." -ForegroundColor Yellow
+            Write-Host "Invalid option. Enter 1-$($modelos.Count), A/C/H/G, B, D, R, or 0." -ForegroundColor Yellow
             Start-Sleep -Seconds 1
         }
     }
