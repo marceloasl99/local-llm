@@ -11,9 +11,9 @@ if not "%RC%"=="0" (
 exit /b %RC%
 #===PS===
 $baseDir         = (Get-Location).Path
-$outLog          = Join-Path $baseDir "server_out.tmp"
-$errLog          = Join-Path $baseDir "server_err.tmp"
-$memTempPath     = Join-Path $baseDir "memoria_sessao.tmp"
+$profilePath     = Join-Path $baseDir "hardware_profile.json"
+$benchScript     = Join-Path $baseDir "benchmark-hardware.ps1"
+$downloadScript  = Join-Path $baseDir "download-models.ps1"
 $ctxTrimPct      = 0.80
 $maxTurnosJanela = 6
 $maxNotasResumo  = 8
@@ -42,75 +42,116 @@ function Get-EnvDouble {
     return $Default
 }
 
-$explicitPort = -not [string]::IsNullOrWhiteSpace($env:LLM_PORT)
-$basePort     = Get-EnvInt -Name "LLM_PORT" -Default 18080 -Min 1024 -Max 65535
-$ctxSize      = Get-EnvInt -Name "LLM_CTX" -Default 2048 -Min 512 -Max 131072
-$defaultTemp  = Get-EnvDouble -Name "LLM_TEMP" -Default 0.6 -Min 0.0 -Max 2.0
-$verboseLogs  = ($env:LLM_VERBOSE -eq "1")
+function Get-ServerGpuDevices {
+    param([string]$ExePath)
+    $found = @()
+    if (-not (Test-Path -LiteralPath $ExePath)) { return $found }
+    try {
+        $devOut = & $ExePath --list-devices 2>&1
+        $inDevices = $false
+        foreach ($line in $devOut) {
+            $s = [string]$line
+            if ($s -match '(?i)available devices:') {
+                $inDevices = $true
+                continue
+            }
+            if ($inDevices) {
+                if ([string]::IsNullOrWhiteSpace($s)) { continue }
+                if ($s -notmatch '^\s+') { break }
+                if ($s -match '(?i)^\s+(CUDA|ROCm|Vulkan|Metal|SYCL|OpenCL|HIP|RPC|KOMPUTE)\d*:\s+.+' -and $s -notmatch '(?i)\(none\)') {
+                    $found += $s.Trim()
+                }
+            }
+        }
+    } catch {}
+    return $found
+}
 
-# Pick the best available llama-server binary (prefers GPU builds if present)
-$serverCandidates = @(
+$explicitPort   = -not [string]::IsNullOrWhiteSpace($env:LLM_PORT)
+$basePort       = Get-EnvInt -Name "LLM_PORT" -Default 18080 -Min 1024 -Max 65535
+$ctxSize        = Get-EnvInt -Name "LLM_CTX" -Default 2048 -Min 512 -Max 131072
+$defaultTemp    = Get-EnvDouble -Name "LLM_TEMP" -Default 0.6 -Min 0.0 -Max 2.0
+$verboseLogs    = ($env:LLM_VERBOSE -eq "1")
+$explicitNgl    = -not [string]::IsNullOrWhiteSpace($env:LLM_GPU_LAYERS)
+$envGpuLayers   = Get-EnvInt -Name "LLM_GPU_LAYERS" -Default 0 -Min 0 -Max 999
+
+# Dual runtime detection: CPU + best available GPU build
+$cpuRuntimeExe = Join-Path $baseDir "runtime-cpu\llama-server.exe"
+$hasCpuRuntime = Test-Path -LiteralPath $cpuRuntimeExe
+
+$gpuCandidates = @(
     @{ Path = (Join-Path $baseDir "runtime-cuda\llama-server.exe");   Backend = "CUDA" },
     @{ Path = (Join-Path $baseDir "runtime-vulkan\llama-server.exe"); Backend = "Vulkan" },
-    @{ Path = (Join-Path $baseDir "runtime-gpu\llama-server.exe");    Backend = "GPU" },
-    @{ Path = (Join-Path $baseDir "runtime-cpu\llama-server.exe");    Backend = "CPU" }
+    @{ Path = (Join-Path $baseDir "runtime-gpu\llama-server.exe");    Backend = "GPU" }
 )
-$serverExe     = $null
-$serverBackend = "CPU"
-foreach ($cand in $serverCandidates) {
+$gpuRuntimeExe  = $null
+$gpuBackendName = $null
+$gpuDevices     = @()
+foreach ($cand in $gpuCandidates) {
     if (Test-Path -LiteralPath $cand.Path) {
-        $serverExe     = $cand.Path
-        $serverBackend = $cand.Backend
-        break
+        $devs = Get-ServerGpuDevices -ExePath $cand.Path
+        if ($devs.Count -gt 0) {
+            $gpuRuntimeExe  = $cand.Path
+            $gpuBackendName = $cand.Backend
+            $gpuDevices     = $devs
+            break
+        }
     }
 }
 
-if (-not $serverExe) {
-    Write-Host "llama-server.exe not found in runtime-cpu, runtime-gpu, runtime-vulkan, or runtime-cuda." -ForegroundColor Red
+if (-not $hasCpuRuntime -and -not $gpuRuntimeExe) {
+    Write-Host "llama-server.exe not found in runtime-cpu, runtime-vulkan, runtime-cuda, or runtime-gpu." -ForegroundColor Red
+    Write-Host "Run .\download-runtime.ps1 to install the recommended runtime." -ForegroundColor Yellow
     exit 1
 }
 
-# Curated model catalog
-$modelos = [System.Collections.Generic.List[hashtable]]::new()
-$curated = @(
-    # Standard (censored / aligned)
-    @{ File = "lfm3.gguf";                                     Censorship = "censored";   Note = "LFM3 (local)" },
-    @{ File = "qwen.gguf";                                     Censorship = "censored";   Note = "Qwen ultra-light (local)" },
-    @{ File = "Llama-3.2-1B-Instruct-Q4_K_M.gguf";             Censorship = "censored";   Note = "Llama 3.2 1B" },
-    @{ File = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf";             Censorship = "censored";   Note = "Qwen 2.5 1.5B" },
-    @{ File = "SmolLM2-1.7B-Instruct-Q4_K_M.gguf";             Censorship = "censored";   Note = "SmolLM2 1.7B" },
-    @{ File = "gemma-3-1b-it-Q4_K_M.gguf";                     Censorship = "censored";   Note = "Gemma 3 1B" },
+function Load-ModelCatalog {
+    $list = [System.Collections.Generic.List[hashtable]]::new()
+    $curated = @(
+        # Standard (censored / aligned)
+        @{ File = "lfm3.gguf";                                     Censorship = "censored";   Note = "LFM3 (local)" },
+        @{ File = "qwen.gguf";                                     Censorship = "censored";   Note = "Qwen ultra-light (local)" },
+        @{ File = "Llama-3.2-1B-Instruct-Q4_K_M.gguf";             Censorship = "censored";   Note = "Llama 3.2 1B" },
+        @{ File = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf";             Censorship = "censored";   Note = "Qwen 2.5 1.5B" },
+        @{ File = "SmolLM2-1.7B-Instruct-Q4_K_M.gguf";             Censorship = "censored";   Note = "SmolLM2 1.7B" },
+        @{ File = "gemma-3-1b-it-Q4_K_M.gguf";                     Censorship = "censored";   Note = "Gemma 3 1B" },
 
-    # Uncensored (abliterated / Dolphin)
-    @{ File = "gemma-3-1b-it-abliterated.q4_k_m.gguf";         Censorship = "uncensored"; Note = "Gemma 3 1B abliterated" },
-    @{ File = "Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf";            Censorship = "uncensored"; Note = "Dolphin 3.0 1B" },
-    @{ File = "Llama-3.2-1B-Instruct-abliterated.Q4_K_M.gguf"; Censorship = "uncensored"; Note = "Llama 3.2 1B abliterated" },
-    @{ File = "Qwen2.5-1.5B-Instruct-abliterated.Q4_K_M.gguf"; Censorship = "uncensored"; Note = "Qwen 2.5 1.5B abliterated" },
-    @{ File = "SmolLM2-1.7B-Instruct-abliterated.Q4_K_M.gguf"; Censorship = "uncensored"; Note = "SmolLM2 1.7B abliterated" }
-)
-foreach ($item in $curated) { $modelos.Add($item) }
+        # Uncensored (abliterated / Dolphin)
+        @{ File = "gemma-3-1b-it-abliterated.q4_k_m.gguf";         Censorship = "uncensored"; Note = "Gemma 3 1B abliterated" },
+        @{ File = "Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf";            Censorship = "uncensored"; Note = "Dolphin 3.0 1B" },
+        @{ File = "Llama-3.2-1B-Instruct-abliterated.Q4_K_M.gguf"; Censorship = "uncensored"; Note = "Llama 3.2 1B abliterated" },
+        @{ File = "Qwen2.5-1.5B-Instruct-abliterated.Q4_K_M.gguf"; Censorship = "uncensored"; Note = "Qwen 2.5 1.5B abliterated" },
+        @{ File = "SmolLM2-1.7B-Instruct-abliterated.Q4_K_M.gguf"; Censorship = "uncensored"; Note = "SmolLM2 1.7B abliterated" }
+    )
+    foreach ($item in $curated) { $list.Add($item) }
 
-# Auto-discover any extra .gguf files in the folder
-$knownFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-foreach ($m in $modelos) { [void]$knownFiles.Add($m.File) }
-$diskModels = Get-ChildItem -LiteralPath $baseDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Sort-Object Name
-foreach ($f in $diskModels) {
-    if (-not $knownFiles.Contains($f.Name)) {
-        $inferred = if ($f.Name -match '(?i)abliterated|uncensored|dolphin|heretic|dark|evil') { "uncensored" } else { "censored" }
-        $modelos.Add(@{ File = $f.Name; Censorship = $inferred; Note = "custom local model" })
-        [void]$knownFiles.Add($f.Name)
+    $knownFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($m in $list) { [void]$knownFiles.Add($m.File) }
+    $diskModels = Get-ChildItem -LiteralPath $baseDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Sort-Object Name
+    foreach ($f in $diskModels) {
+        if (-not $knownFiles.Contains($f.Name)) {
+            $inferred = if ($f.Name -match '(?i)abliterated|uncensored|dolphin|heretic|dark|evil') { "uncensored" } else { "censored" }
+            $list.Add(@{ File = $f.Name; Censorship = $inferred; Note = "custom local model" })
+            [void]$knownFiles.Add($f.Name)
+        }
     }
+    return $list
 }
 
-# Detect CPU cores/threads, RAM, and GPUs
+# Detect CPU cores/threads, RAM, and GPU type
+$cpuName       = "Unknown CPU"
 $physicalCores = [Math]::Max(1, [Environment]::ProcessorCount)
 $maxThreads    = [Math]::Max(1, [Environment]::ProcessorCount)
 $ramInfoTxt    = ""
 $gpuName       = $null
+$gpuType       = "none"
 try {
     $cpu = Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Select-Object -First 1
-    if ($cpu -and $cpu.NumberOfCores -gt 0) { $physicalCores = [int]$cpu.NumberOfCores }
-    if ($cpu -and $cpu.NumberOfLogicalProcessors -gt 0) { $maxThreads = [int]$cpu.NumberOfLogicalProcessors }
+    if ($cpu) {
+        if ($cpu.Name) { $cpuName = $cpu.Name.Trim() }
+        if ($cpu.NumberOfCores -gt 0) { $physicalCores = [int]$cpu.NumberOfCores }
+        if ($cpu.NumberOfLogicalProcessors -gt 0) { $maxThreads = [int]$cpu.NumberOfLogicalProcessors }
+    }
     $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
     if ($os) {
         $freeGB  = ($os.FreePhysicalMemory / 1MB).ToString("0.0", $inv)
@@ -122,31 +163,117 @@ try {
         $discrete = $gpus | Where-Object { $_.Name -match '(?i)NVIDIA|Radeon\s+RX|Intel.*Arc' } | Select-Object -First 1
         $chosenGpu = if ($discrete) { $discrete } else { $gpus[0] }
         $gpuName = $chosenGpu.Name.Trim()
+        $gpuType = if ($discrete) { "discrete" } else { "integrated" }
     }
 } catch {}
 
-# Query llama-server for real GPU offload compute devices
-$hasGpuBackend = $false
-$gpuDevices    = @()
-try {
-    $devOut = & $serverExe --list-devices 2>&1
-    $inDevices = $false
-    foreach ($line in $devOut) {
-        $s = [string]$line
-        if ($s -match '(?i)available devices:') {
-            $inDevices = $true
-            continue
+if (Get-Command vulkaninfo.exe -ErrorAction SilentlyContinue) {
+    try {
+        $vkSum = (& vulkaninfo.exe --summary 2>&1) -join "`n"
+        if ($vkSum -match 'PHYSICAL_DEVICE_TYPE_DISCRETE_GPU') {
+            $gpuType = "discrete"
+        } elseif ($vkSum -match 'PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU') {
+            $gpuType = "integrated"
         }
-        if ($inDevices) {
-            if ([string]::IsNullOrWhiteSpace($s)) { continue }
-            if ($s -notmatch '^\s+') { break }
-            if ($s -match '(?i)^\s+(CUDA|ROCm|Vulkan|Metal|SYCL|OpenCL|HIP|RPC|KOMPUTE)\d*:\s+.+' -and $s -notmatch '(?i)\(none\)') {
-                $gpuDevices += $s.Trim()
+    } catch {}
+}
+
+# 100% automatic CPU core detection (optional silent env var overrides)
+if (-not [string]::IsNullOrWhiteSpace($env:LLM_THREADS)) {
+    $threadsGen   = Get-EnvInt -Name "LLM_THREADS" -Default $physicalCores -Min 1 -Max $maxThreads
+    $threadsBatch = if (-not [string]::IsNullOrWhiteSpace($env:LLM_THREADS_BATCH)) {
+        Get-EnvInt -Name "LLM_THREADS_BATCH" -Default $maxThreads -Min 1 -Max $maxThreads
+    } else {
+        $threadsGen
+    }
+} else {
+    $threadsGen   = $physicalCores
+    $threadsBatch = $maxThreads
+}
+
+function Load-HardwareProfile {
+    if (-not (Test-Path -LiteralPath $profilePath)) { return $null }
+    try {
+        $p = Get-Content -LiteralPath $profilePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($p -and $p.cpu -eq $cpuName -and $p.recommended_mode) {
+            return $p
+        }
+    } catch {}
+    return $null
+}
+
+$hwProfile   = Load-HardwareProfile
+$computeMode = if (-not [string]::IsNullOrWhiteSpace($env:LLM_MODE) -and $env:LLM_MODE.ToLowerInvariant() -in @("auto","cpu","hybrid","gpu")) {
+    $env:LLM_MODE.ToLowerInvariant()
+} else {
+    "auto"
+}
+
+function Get-ProfileHybridNgl {
+    if ($hwProfile -and $hwProfile.results) {
+        $hyb = $hwProfile.results | Where-Object { $_.mode_key -eq "hybrid" -and $_.status -eq "OK" } | Select-Object -First 1
+        if ($hyb -and [int]$hyb.ngl -gt 0) { return [int]$hyb.ngl }
+    }
+    return 14
+}
+
+function Resolve-ComputePlan {
+    param([string]$RequestedMode)
+
+    $cpuExeFallback = if ($hasCpuRuntime) { $cpuRuntimeExe } else { $gpuRuntimeExe }
+
+    if ($explicitNgl) {
+        if ($envGpuLayers -gt 0 -and $gpuRuntimeExe) {
+            return @{ Exe = $gpuRuntimeExe; Backend = $gpuBackendName; Ngl = $envGpuLayers; Label = "$gpuBackendName (ngl=$envGpuLayers)"; Source = "LLM_GPU_LAYERS" }
+        }
+        return @{ Exe = $cpuExeFallback; Backend = "CPU"; Ngl = 0; Label = "CPU"; Source = "LLM_GPU_LAYERS" }
+    }
+
+    switch ($RequestedMode) {
+        "cpu" {
+            return @{ Exe = $cpuExeFallback; Backend = "CPU"; Ngl = 0; Label = "CPU"; Source = "manual" }
+        }
+        "hybrid" {
+            if ($gpuRuntimeExe) {
+                $hNgl = Get-ProfileHybridNgl
+                return @{ Exe = $gpuRuntimeExe; Backend = $gpuBackendName; Ngl = $hNgl; Label = "Hybrid $gpuBackendName (ngl=$hNgl)"; Source = "manual" }
             }
+            return @{ Exe = $cpuExeFallback; Backend = "CPU"; Ngl = 0; Label = "CPU (no GPU runtime)"; Source = "fallback" }
+        }
+        "gpu" {
+            if ($gpuRuntimeExe) {
+                return @{ Exe = $gpuRuntimeExe; Backend = $gpuBackendName; Ngl = 99; Label = "GPU $gpuBackendName (ngl=99)"; Source = "manual" }
+            }
+            return @{ Exe = $cpuExeFallback; Backend = "CPU"; Ngl = 0; Label = "CPU (no GPU runtime)"; Source = "fallback" }
+        }
+        default {
+            if ($hwProfile) {
+                $pm = [string]$hwProfile.recommended_mode
+                $pn = [int]$hwProfile.recommended_ngl
+                if ($pm -eq "gpu" -and $gpuRuntimeExe) {
+                    return @{ Exe = $gpuRuntimeExe; Backend = $gpuBackendName; Ngl = $(if ($pn -gt 0) { $pn } else { 99 }); Label = "GPU $gpuBackendName"; Source = "benchmarked" }
+                }
+                if ($pm -eq "hybrid" -and $gpuRuntimeExe) {
+                    $hNgl = if ($pn -gt 0) { $pn } else { Get-ProfileHybridNgl }
+                    return @{ Exe = $gpuRuntimeExe; Backend = $gpuBackendName; Ngl = $hNgl; Label = "Hybrid $gpuBackendName (ngl=$hNgl)"; Source = "benchmarked" }
+                }
+                if ($pm -eq "cpu") {
+                    return @{ Exe = $cpuExeFallback; Backend = "CPU"; Ngl = 0; Label = "CPU"; Source = "benchmarked" }
+                }
+            }
+            if ($gpuType -eq "discrete" -and $gpuRuntimeExe) {
+                return @{ Exe = $gpuRuntimeExe; Backend = $gpuBackendName; Ngl = 99; Label = "GPU $gpuBackendName"; Source = "auto-dGPU" }
+            }
+            $src = if ($gpuType -eq "integrated") { "auto-iGPU" } else { "auto-CPU" }
+            return @{ Exe = $cpuExeFallback; Backend = "CPU"; Ngl = 0; Label = "CPU"; Source = $src }
         }
     }
-    if ($gpuDevices.Count -gt 0) { $hasGpuBackend = $true }
-} catch {}
+}
+
+$runtimesList = @()
+if ($hasCpuRuntime) { $runtimesList += "CPU" }
+if ($gpuRuntimeExe) { $runtimesList += $gpuBackendName }
+$runtimesTxt = $runtimesList -join " + "
 
 # Resolve system prompt source: system_prompt.md > memoria.md > built-in default
 $sysPromptPath = Join-Path $baseDir "system_prompt.md"
@@ -229,19 +356,19 @@ function Read-NewBytes {
 }
 
 function Flush-ServerLogs {
-    param([ref]$PosOut, [ref]$PosErr)
-    $txtErr = Read-NewBytes -Path $errLog -Position $PosErr
+    param([string]$OutPath, [string]$ErrPath, [ref]$PosOut, [ref]$PosErr)
+    $txtErr = Read-NewBytes -Path $ErrPath -Position $PosErr
     if ($txtErr) { Write-Host $txtErr -NoNewline -ForegroundColor DarkGray }
-    $txtOut = Read-NewBytes -Path $outLog -Position $PosOut
+    $txtOut = Read-NewBytes -Path $OutPath -Position $PosOut
     if ($txtOut) { Write-Host $txtOut -NoNewline -ForegroundColor DarkGray }
 }
 
 function Show-MenuGroup {
-    param([string]$Title, [string]$TitleColor, [string]$Filter)
+    param($List, [string]$Title, [string]$TitleColor, [string]$Filter)
     Write-Host ""
     Write-Host ("  -- {0} --" -f $Title) -ForegroundColor $TitleColor
-    for ($i = 0; $i -lt $modelos.Count; $i++) {
-        $m = $modelos[$i]
+    for ($i = 0; $i -lt $List.Count; $i++) {
+        $m = $List[$i]
         if ($m.Censorship -ne $Filter) { continue }
         $path = Join-Path $baseDir $m.File
         $numTxt = ("[{0,2}]" -f ($i + 1))
@@ -349,9 +476,7 @@ function Invoke-ChatStream {
                     }
                 } else {
                     $trimmedStart = $pending.TrimStart()
-                    if ($trimmedStart.Length -eq 0) {
-                        continue
-                    }
+                    if ($trimmedStart.Length -eq 0) { continue }
                     if ($trimmedStart.StartsWith($openTag, [StringComparison]::OrdinalIgnoreCase)) {
                         $inThink = $true
                         $closeIdx = $trimmedStart.IndexOf($closeTag, [StringComparison]::OrdinalIgnoreCase)
@@ -364,7 +489,6 @@ function Invoke-ChatStream {
                             $pending = $trimmedStart
                         }
                     } elseif ($openTag.StartsWith($trimmedStart, [StringComparison]::OrdinalIgnoreCase)) {
-                        # Partial prefix of "<think>", wait for next chunk
                         continue
                     } else {
                         $outPiece = $trimmedStart
@@ -409,48 +533,84 @@ function Invoke-ChatStream {
     }
 }
 
-$gpuStatusTxt = if ($hasGpuBackend) {
-    "GPU Ready ($serverBackend)"
-} elseif ($gpuName) {
-    "CPU only ($gpuName detected; no GPU runtime)"
-} else {
-    "CPU only"
-}
-
 $exitApp = $false
+$modelos = Load-ModelCatalog
+
 while (-not $exitApp) {
-    $installedCount = 0
-    foreach ($m in $modelos) {
-        if (Test-Path -LiteralPath (Join-Path $baseDir $m.File)) { $installedCount++ }
-    }
-
-    try { Clear-Host } catch {}
-    Write-Host "==================================================================================" -ForegroundColor Cyan
-    Write-Host "                      LOCAL LLAMA-SERVER  |  MODEL LAUNCHER" -ForegroundColor Cyan
-    Write-Host ("        CPU: {0} cores / {1} threads  |  Ctx: {2}{3}" -f $physicalCores, $maxThreads, $ctxSize, $ramInfoTxt) -ForegroundColor DarkCyan
-    Write-Host ("        Backend: {0}  |  Models: {1}/{2} installed" -f $gpuStatusTxt, $installedCount, $modelos.Count) -ForegroundColor DarkCyan
-    Write-Host "==================================================================================" -ForegroundColor Cyan
-
-    Show-MenuGroup -Title "Standard Models (censored)" -TitleColor "Green" -Filter "censored"
-    Show-MenuGroup -Title "Uncensored Models (abliterated / Dolphin)" -TitleColor "Magenta" -Filter "uncensored"
-
-    Write-Host ""
-    Write-Host "  [ 0] Exit" -ForegroundColor DarkGray
-    Write-Host "==================================================================================" -ForegroundColor Cyan
-
     $modelName       = $null
     $modelCensorship = $null
     $modelPath       = $null
 
-    while ($null -eq $modelPath) {
+    while ($null -eq $modelPath -and -not $exitApp) {
+        $installedCount = 0
+        foreach ($m in $modelos) {
+            if (Test-Path -LiteralPath (Join-Path $baseDir $m.File)) { $installedCount++ }
+        }
+        $plan = Resolve-ComputePlan -RequestedMode $computeMode
+        $modeLabelCap = $computeMode.Substring(0, 1).ToUpperInvariant() + $computeMode.Substring(1)
+        $gpuHdr = if ($gpuName) { "$gpuName ($gpuType)" } else { "None detected" }
+        $sep = "=" * 96
+
+        try { Clear-Host } catch {}
+        Write-Host $sep -ForegroundColor Cyan
+        Write-Host "                          LOCAL LLAMA-SERVER  |  MODEL LAUNCHER" -ForegroundColor Cyan
+        Write-Host ("       CPU: {0} cores / {1} threads (auto: {2} gen / {3} batch)  |  Ctx: {4}{5}" -f $physicalCores, $maxThreads, $threadsGen, $threadsBatch, $ctxSize, $ramInfoTxt) -ForegroundColor DarkCyan
+        Write-Host ("       GPU: {0}  |  Runtimes: {1}" -f $gpuHdr, $runtimesTxt) -ForegroundColor DarkCyan
+        Write-Host ("       Mode: {0} -> {1} ({2})  |  Models: {3}/{4} installed" -f $modeLabelCap, $plan.Label, $plan.Source, $installedCount, $modelos.Count) -ForegroundColor DarkCyan
+        Write-Host $sep -ForegroundColor Cyan
+
+        Show-MenuGroup -List $modelos -Title "Standard Models (censored)" -TitleColor "Green" -Filter "censored"
+        Show-MenuGroup -List $modelos -Title "Uncensored Models (abliterated / Dolphin)" -TitleColor "Magenta" -Filter "uncensored"
+
         Write-Host ""
-        $choice = Read-Host "Select a model (1-$($modelos.Count), or 0 to exit)"
+        Write-Host ("  [ M] Compute Mode: {0} (cycles Auto / CPU / Hybrid / GPU)" -f $modeLabelCap) -ForegroundColor Yellow
+        Write-Host "  [ B] Benchmark Hardware (CPU vs Hybrid vs GPU, <=30s)" -ForegroundColor Cyan
+        Write-Host "  [ D] Download Models (download-models.ps1)" -ForegroundColor DarkCyan
+        Write-Host "  [ 0] Exit" -ForegroundColor DarkGray
+        Write-Host $sep -ForegroundColor Cyan
+        Write-Host ""
+
+        $choice = Read-Host "Select option (1-$($modelos.Count), M, B, D, or 0 to exit)"
         if ($null -eq $choice) { $exitApp = $true; break }
-        $choice = $choice.Trim()
-        if ($choice -eq "0") { $exitApp = $true; break }
+        $cTrim = $choice.Trim()
+        $cUp   = $cTrim.ToUpperInvariant()
+
+        if ($cUp -eq "0") { $exitApp = $true; break }
+        if ($cUp -eq "M") {
+            $cycle = @("auto", "cpu", "hybrid", "gpu")
+            $curPos = [Array]::IndexOf($cycle, $computeMode)
+            $computeMode = $cycle[($curPos + 1) % $cycle.Count]
+            continue
+        }
+        if ($cUp -eq "B") {
+            if (Test-Path -LiteralPath $benchScript) {
+                Write-Host ""
+                & $benchScript -Ctx $ctxSize
+                $hwProfile = Load-HardwareProfile
+                Write-Host ""
+                [void](Read-Host "Press Enter to return to menu")
+            } else {
+                Write-Host "benchmark-hardware.ps1 not found." -ForegroundColor Red
+                Start-Sleep -Seconds 2
+            }
+            continue
+        }
+        if ($cUp -eq "D") {
+            if (Test-Path -LiteralPath $downloadScript) {
+                Write-Host ""
+                & $downloadScript
+                $modelos = Load-ModelCatalog
+                Write-Host ""
+                [void](Read-Host "Press Enter to return to menu")
+            } else {
+                Write-Host "download-models.ps1 not found." -ForegroundColor Red
+                Start-Sleep -Seconds 2
+            }
+            continue
+        }
 
         $idx = 0
-        if ([int]::TryParse($choice, [ref]$idx) -and $idx -ge 1 -and $idx -le $modelos.Count) {
+        if ([int]::TryParse($cTrim, [ref]$idx) -and $idx -ge 1 -and $idx -le $modelos.Count) {
             $sel = $modelos[$idx - 1]
             $candidate = Join-Path $baseDir $sel.File
             if (Test-Path -LiteralPath $candidate) {
@@ -458,60 +618,19 @@ while (-not $exitApp) {
                 $modelCensorship = $sel.Censorship
                 $modelPath       = $candidate
             } else {
-                Write-Host "Model file not found: $($sel.File) (run download-models.ps1 to install)" -ForegroundColor Red
+                Write-Host "Model file not found: $($sel.File) (press [D] to download)" -ForegroundColor Red
+                Start-Sleep -Seconds 2
             }
         } else {
-            Write-Host "Invalid option. Enter a number from 1 to $($modelos.Count), or 0 to exit." -ForegroundColor Yellow
+            Write-Host "Invalid option. Enter 1-$($modelos.Count), M, B, D, or 0." -ForegroundColor Yellow
+            Start-Sleep -Seconds 1
         }
     }
     if ($exitApp) { break }
 
-    # CPU threads: default Auto max = physical cores for generation, logical threads for batch
-    if (-not [string]::IsNullOrWhiteSpace($env:LLM_THREADS)) {
-        $threadsGen   = Get-EnvInt -Name "LLM_THREADS" -Default $physicalCores -Min 1 -Max $maxThreads
-        $threadsBatch = if (-not [string]::IsNullOrWhiteSpace($env:LLM_THREADS_BATCH)) {
-            Get-EnvInt -Name "LLM_THREADS_BATCH" -Default $maxThreads -Min 1 -Max $maxThreads
-        } else {
-            $threadsGen
-        }
-    } else {
-        $threadsGen   = $physicalCores
-        $threadsBatch = $maxThreads
-        Write-Host ""
-        $tInput = Read-Host ("CPU threads [Enter = Auto max ({0} gen / {1} batch), N (1-{1}), or G/B]" -f $physicalCores, $maxThreads)
-        if (-not [string]::IsNullOrWhiteSpace($tInput)) {
-            $tTrim = $tInput.Trim()
-            if ($tTrim -match '^(\d+)\s*/\s*(\d+)$') {
-                $threadsGen   = [Math]::Max(1, [Math]::Min($maxThreads, [int]$Matches[1]))
-                $threadsBatch = [Math]::Max(1, [Math]::Min($maxThreads, [int]$Matches[2]))
-            } elseif ($tTrim -match '^\d+$') {
-                $parsed = [Math]::Max(1, [Math]::Min($maxThreads, [int]$tTrim))
-                $threadsGen   = $parsed
-                $threadsBatch = $parsed
-            } else {
-                Write-Host ("Invalid thread count. Using Auto max: {0} gen / {1} batch" -f $physicalCores, $maxThreads) -ForegroundColor Yellow
-            }
-        }
-    }
-
-    # GPU offload layers
-    $gpuLayers = Get-EnvInt -Name "LLM_GPU_LAYERS" -Default 0 -Min 0 -Max 999
-    if ([string]::IsNullOrWhiteSpace($env:LLM_GPU_LAYERS)) {
-        if ($hasGpuBackend) {
-            Write-Host ("GPU backend detected ({0}): {1}" -f $serverBackend, ($gpuDevices -join ", ")) -ForegroundColor Green
-            $gInput = Read-Host "Use GPU acceleration? [Y/n or layer count 0-99, Enter = 99]"
-            $gTrim = if ($null -ne $gInput) { $gInput.Trim() } else { "" }
-            if ([string]::IsNullOrWhiteSpace($gTrim) -or $gTrim -match '^(?i)y(es)?$') {
-                $gpuLayers = 99
-            } elseif ($gTrim -match '^\d+$') {
-                $gpuLayers = [Math]::Max(0, [Math]::Min(999, [int]$gTrim))
-            } else {
-                $gpuLayers = 0
-            }
-        } elseif ($gpuName) {
-            Write-Host ("Note: {0} detected, but current runtime ({1}) has no GPU offload backend. Running on CPU." -f $gpuName, (Split-Path $serverExe -Leaf)) -ForegroundColor DarkGray
-        }
-    }
+    $activePlan = Resolve-ComputePlan -RequestedMode $computeMode
+    $serverExe  = $activePlan.Exe
+    $gpuLayers  = [int]$activePlan.Ngl
 
     # Resolve free port
     $port = $basePort
@@ -537,7 +656,11 @@ while (-not $exitApp) {
             exit 1
         }
     }
-    $baseUrl = "http://127.0.0.1:$port"
+    $baseUrl     = "http://127.0.0.1:$port"
+    $outLog      = Join-Path $baseDir "server_out_$port.tmp"
+    $errLog      = Join-Path $baseDir "server_err_$port.tmp"
+    $memTempPath = Join-Path $baseDir "memoria_sessao_$port.tmp"
+    $memTempFile = Split-Path -Leaf $memTempPath
 
     $todayStr = (Get-Date).ToString("dddd, yyyy-MM-dd", $inv)
     $sysBase  = "$basePromptTxt`nToday's date: $todayStr."
@@ -581,22 +704,22 @@ while (-not $exitApp) {
 
     Remove-Item -LiteralPath $outLog, $errLog, $memTempPath -Force -ErrorAction SilentlyContinue
 
-    $sessionStart   = Get-Date
-    $sessionSw      = [Diagnostics.Stopwatch]::StartNew()
-    $loadSw         = [Diagnostics.Stopwatch]::StartNew()
-    $totalTurns     = 0
-    $totalGen       = 0
-    $totalPromptNw  = 0
-    $totalGenTimeS  = 0.0
-    $lastCtx        = 0
-    $switchModel    = $false
-    $proc           = $null
-    $healthWc       = $null
+    $sessionStart  = Get-Date
+    $sessionSw     = [Diagnostics.Stopwatch]::StartNew()
+    $loadSw        = [Diagnostics.Stopwatch]::StartNew()
+    $totalTurns    = 0
+    $totalGen      = 0
+    $totalPromptNw = 0
+    $totalGenTimeS = 0.0
+    $lastCtx       = 0
+    $switchModel   = $false
+    $proc          = $null
+    $healthWc      = $null
 
     $modeTxt = if ($gpuLayers -gt 0) {
-        "GPU (ngl=$gpuLayers, $serverBackend)"
+        "$($activePlan.Backend) (ngl=$gpuLayers | auto $threadsGen/$threadsBatch threads)"
     } else {
-        "CPU ($threadsGen gen / $threadsBatch batch threads)"
+        "CPU (auto $threadsGen gen / $threadsBatch batch threads)"
     }
 
     Write-Host ""
@@ -630,7 +753,7 @@ while (-not $exitApp) {
 
         for ($i = 0; $i -lt 240; $i++) {
             if ($verboseLogs) {
-                Flush-ServerLogs -PosOut ([ref]$posOut) -PosErr ([ref]$posErr)
+                Flush-ServerLogs -OutPath $outLog -ErrPath $errLog -PosOut ([ref]$posOut) -PosErr ([ref]$posErr)
             }
             if ($proc.HasExited) { break }
             try {
@@ -642,7 +765,7 @@ while (-not $exitApp) {
 
         if ($verboseLogs) {
             Start-Sleep -Milliseconds 100
-            Flush-ServerLogs -PosOut ([ref]$posOut) -PosErr ([ref]$posErr)
+            Flush-ServerLogs -OutPath $outLog -ErrPath $errLog -PosOut ([ref]$posOut) -PosErr ([ref]$posErr)
         }
 
         $loadSw.Stop()
@@ -662,8 +785,8 @@ while (-not $exitApp) {
         Save-MemTemp
 
         Write-Host ""
-        Write-Host ("[ Ready  | Load: {0} ({1} -> {2}) | Temp: {3} | Port: {4} ]" -f (Format-Duration -Ts $loadSw.Elapsed), $sessionStart.ToString("HH:mm:ss"), $loadEnd.ToString("HH:mm:ss"), $temperature.ToString("0.00", $inv), $port) -ForegroundColor Cyan
-        Write-Host ("Memory: auto-compact at {0}% ctx (file: memoria_sessao.tmp)" -f [int]($ctxTrimPct * 100)) -ForegroundColor DarkCyan
+        Write-Host ("[ Ready  | Load: {0} ({1} -> {2}) | Mode: {3} ({4}) | Temp: {5} ]" -f (Format-Duration -Ts $loadSw.Elapsed), $sessionStart.ToString("HH:mm:ss"), $loadEnd.ToString("HH:mm:ss"), $activePlan.Label, $activePlan.Source, $temperature.ToString("0.00", $inv)) -ForegroundColor Cyan
+        Write-Host ("Memory: auto-compact at {0}% ctx (file: {1})" -f [int]($ctxTrimPct * 100), $memTempFile) -ForegroundColor DarkCyan
         Write-Host "Type /help for commands | /switch to change model | /exit to quit" -ForegroundColor Cyan
 
         while ($true) {
@@ -896,7 +1019,7 @@ while (-not $exitApp) {
                     }
                     while ($olderSummary.Count -gt $maxNotasResumo) { $olderSummary.RemoveAt(0) }
                     Save-MemTemp
-                    Write-Host ("[ Memory | Compacted {0} older turn(s) into memoria_sessao.tmp to preserve KV cache ]" -f $compacted) -ForegroundColor DarkGray
+                    Write-Host ("[ Memory | Compacted {0} older turn(s) into {1} to preserve KV cache ]" -f $compacted, $memTempFile) -ForegroundColor DarkGray
                 }
             } catch {
                 $respSw.Stop()

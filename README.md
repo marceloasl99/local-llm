@@ -2,10 +2,10 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white)](#requirements)
 [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)](#requirements)
-[![Backend](https://img.shields.io/badge/Backend-llama.cpp-orange)](#architecture)
+[![Backend](https://img.shields.io/badge/Backend-llama.cpp%20%7C%20Vulkan%20%7C%20CPU-orange)](#gpu-acceleration-vulkan--cuda)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-A lightweight, zero-dependency Windows terminal launcher for running local `.gguf` language models powered by [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server.exe`). It combines a clean `.bat` + PowerShell interface with **live SSE streaming**, **curated + auto-discovered models**, **smart CPU/GPU tuning**, **KV-cache-friendly session memory**, and **real-time performance metrics**.
+A lightweight, zero-dependency Windows terminal launcher for running local `.gguf` language models powered by [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server.exe`). Designed especially for **low-end laptops and PCs with integrated GPUs**, it offers **100% automatic CPU core detection**, **dual CPU + Vulkan GPU runtime support**, a **battery-friendly ≤30s hardware benchmark** (`CPU` vs `Hybrid` vs `GPU`), **live SSE streaming**, and **KV-cache-friendly temporary session memory**.
 
 ![local-llm Model Launcher Menu](docs/screenshots/menu.png)
 
@@ -13,11 +13,10 @@ A lightweight, zero-dependency Windows terminal launcher for running local `.ggu
   <a href="#key-features">Features</a> •
   <a href="#screenshots">Screenshots</a> •
   <a href="#quick-start">Quick Start</a> •
+  <a href="#hardware-benchmark-cpu-vs-hybrid-vs-integrated-gpu">GPU vs CPU Benchmark</a> •
   <a href="#model-catalog">Models</a> •
-  <a href="#benchmarks-measured-on-cpu">Benchmarks</a> •
   <a href="#in-chat-commands">Commands</a> •
   <a href="#configuration">Configuration</a> •
-  <a href="#gpu-acceleration-cuda--vulkan">GPU Setup</a> •
   <a href="#architecture">Architecture</a>
 </p>
 
@@ -25,37 +24,38 @@ A lightweight, zero-dependency Windows terminal launcher for running local `.ggu
 
 ## Key Features
 
-- **Organized Model Launcher + Auto-Discovery**: Separates local models into **Standard (`censored`)** and **Uncensored (`uncensored`)** groups with real file sizes and installed counts. Drop any extra `.gguf` file into the folder and it appears automatically.
-- **Live SSE Streaming with `<think>` Suppression**: Streams tokens directly to the terminal as they are generated, tracks **Time to First Token (TTFT)**, and cleanly strips leading `<think>...</think>` blocks from reasoning models.
-- **Smart Max-Performance CPU Defaults + GPU Detection**:
-  - Defaults to **Auto max** (`physical cores` for token generation, `logical threads` for prompt batching) — measurably faster than oversubscribing Hyper-Threading on CPU inference.
-  - Customizable per launch (`N` or `G/B`) or via environment variables.
-  - Automatically scans `runtime-cuda`, `runtime-vulkan`, and `runtime-gpu` and parses `llama-server.exe --list-devices` to offer GPU offloading (`-ngl 99` or custom layer count).
-- **KV-Cache-Friendly Temporary Session Memory**:
-  - Pin facts with `/mem <fact>` (manage with `/mem del <n>` and `/mem clear`).
-  - Older turns are written to `memoria_sessao.tmp` only when context hits **80%**, keeping the `system` prompt immutable so the KV cache stays hot across turns.
-  - Temporary logs and session files are automatically removed on `/exit` or `/clear`.
-- **On-Demand Date/Time Injection**: Only injects the local clock when a message asks about the date or time, preventing small models from looping or wasting prompt tokens.
-- **Built-in Model Downloader**: `download-models.ps1` downloads any or all of the 8 curated `Q4_K_M` models directly from Hugging Face with resumable `curl.exe` transfers.
-- **Full Session Controls**: Switch models mid-session (`/switch`), adjust sampling temperature live (`/temp`), inspect stats (`/stats`), and export conversations to Markdown (`/save`).
-- **Automatic Free Port Selection**: Checks `127.0.0.1:18080` before launching and shifts to the next free port automatically if busy.
+- **Built for Everyday Laptops & Integrated GPUs**: Automatically detects CPU cores/threads, RAM, GPU type (`integrated` vs `discrete`), and installed runtimes (`CPU`, `Vulkan`, `CUDA`, `GPU`).
+- **100% Automatic CPU Core Detection**: No manual thread prompts — automatically configures `physical cores` for generation and `logical threads` for prompt batching (measurably faster than oversubscribing Hyper-Threading).
+- **Battery-Friendly Hardware Benchmark (`benchmark-hardware.ps1`)**: Compares **CPU** vs **Hybrid (50% GPU)** vs **Full GPU** within a **30-second budget**, warns about shared-RAM iGPU trade-offs, and saves the winner to `hardware_profile.json` so `run.bat` always launches in the optimal mode automatically.
+- **One-Click Runtime & Model Installers**:
+  - `download-runtime.ps1` fetches the latest Windows `llama.cpp` **Vulkan GPU** and/or **CPU** builds directly from GitHub Releases.
+  - `download-models.ps1` downloads curated `Q4_K_M` models from Hugging Face with resumable `curl.exe` transfers.
+- **Instant-Launch Menu with Shortcuts**: Pick a model number to launch immediately — or press `[M]` to cycle compute modes (`Auto / CPU / Hybrid / GPU`), `[B]` to benchmark, and `[D]` to download models.
+- **Organized Model Catalog + Auto-Discovery**: Groups models into **Standard (`censored`)** and **Uncensored (`uncensored`)** sections. Any extra `.gguf` file dropped into the folder is detected automatically.
+- **Live SSE Streaming with `<think>` Suppression**: Streams tokens live, tracks **TTFT** (*Time to First Token*), and strips leading `<think>...</think>` blocks cleanly.
+- **KV-Cache-Friendly Session Memory & Multi-Instance Safety**: Pins facts via `/mem`, compacts older turns only at 80% context, keeps the system prompt immutable to preserve KV cache hits, and uses **per-port temp files** (`server_out_<port>.tmp`, `server_err_<port>.tmp`, `memoria_sessao_<port>.tmp`) so multiple instances never collide.
 
 ---
 
 ## Screenshots
 
-### Model Launcher Menu
-Detects CPU cores/threads, free RAM, GPU backend availability, and installed `.gguf` files (grouped into `censored` and `uncensored`).
+### Model Launcher Menu (Auto Cores & Smart Backend)
+Displays auto-detected CPU topology, free RAM, GPU classification (`integrated` / `discrete`), installed runtimes (`CPU + Vulkan`), active mode from `hardware_profile.json`, all 11 models, and 1-key shortcuts (`[M]`, `[B]`, `[D]`).
 
 ![Model Launcher Menu](docs/screenshots/menu.png)
 
+### Hardware Benchmark (CPU vs Hybrid vs Vulkan Integrated GPU)
+Real output from `.\benchmark-hardware.ps1` on an **Intel Core i5-1135G7 + Intel Iris Xe Graphics** running on battery.
+
+![Hardware Benchmark](docs/screenshots/benchmark.png)
+
 ### Live Streaming Chat & Session Metrics
-Shows real output from `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf` on CPU (`4 gen / 8 batch threads`), pinned `/mem` recall, KV cache hits, TTFT, token counts, generation speed (`t/s`), `/stats`, and Session Summary.
+Shows real streaming output from `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`, pinned `/mem` recall, KV cache hits (`161/179`), TTFT, generation speed (`t/s`), `/stats`, and Session Summary.
 
 ![Streaming Chat Session](docs/screenshots/chat.png)
 
 ### GGUF Model Downloader
-Interactive and scriptable Hugging Face downloader (`.\download-models.ps1`) showing installed status, sizes, and batch download options (`[C]`, `[U]`, `[A]`).
+Interactive and scriptable Hugging Face downloader (`.\download-models.ps1`) with installed status, real file sizes, and batch options (`[C]`, `[U]`, `[A]`).
 
 ![GGUF Model Downloader](docs/screenshots/downloader.png)
 
@@ -65,13 +65,8 @@ Interactive and scriptable Hugging Face downloader (`.\download-models.ps1`) sho
 
 ### Requirements
 
-- **Windows 10 / 11** with **PowerShell 5.1+**
-- **`curl.exe`** (pre-installed on Windows 10/11)
-- A [`llama.cpp`](https://github.com/ggml-org/llama.cpp/releases) Windows release extracted so `llama-server.exe` lives in one of:
-  - `runtime-cpu\llama-server.exe` *(CPU build)*
-  - `runtime-cuda\llama-server.exe` *(NVIDIA CUDA build)*
-  - `runtime-vulkan\llama-server.exe` *(AMD / Intel / NVIDIA Vulkan build)*
-  - `runtime-gpu\llama-server.exe` *(generic GPU build)*
+- **Windows 10 / 11** with **PowerShell 5.1+** and built-in **`curl.exe`**
+- Vulkan-capable GPU driver *(optional; pre-installed on most modern Intel, AMD, and NVIDIA laptops)*
 
 ### Setup
 
@@ -81,35 +76,67 @@ Interactive and scriptable Hugging Face downloader (`.\download-models.ps1`) sho
    cd local-llm
    ```
 
-2. **Add the `llama.cpp` runtime**
-   Download a Windows release archive from [ggml-org/llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases) and extract its contents into `runtime-cpu\` (or a GPU runtime folder such as `runtime-cuda\` / `runtime-vulkan\`).
+2. **Install `llama.cpp` runtime(s)**
+   ```powershell
+   .\download-runtime.ps1           # Interactive menu (Vulkan, CPU, or Both)
+   .\download-runtime.ps1 -Both     # Recommended for benchmarking CPU vs GPU
+   .\download-runtime.ps1 -Auto     # Installs CPU + Vulkan if vulkan-1.dll exists
+   ```
 
 3. **Download models**
-   Run the interactive downloader:
    ```powershell
-   .\download-models.ps1
-   ```
-   Or download non-interactively:
-   ```powershell
-   .\download-models.ps1 -Censored      # All 4 standard models
-   .\download-models.ps1 -Uncensored    # All 4 uncensored models
-   .\download-models.ps1 -All           # All 8 curated models
-   .\download-models.ps1 -Model "Qwen"  # Match a specific model by name
+   .\download-models.ps1            # Interactive menu
+   .\download-models.ps1 -Censored  # All 4 standard models
+   .\download-models.ps1 -Uncensored # All 4 uncensored models
+   .\download-models.ps1 -All       # All 8 curated models
    ```
 
-4. **Launch the chat**
+4. **Evaluate your hardware (≤30s, battery-friendly)**
+   ```powershell
+   .\benchmark-hardware.ps1
+   ```
+   Saves `hardware_profile.json` locally (ignored by git) with the winning mode (`cpu`, `hybrid`, or `gpu`).
+
+5. **Launch instantly**
    ```powershell
    .\run.bat
    ```
-   - Pick a model number (`1–11+`).
-   - Press **Enter** to use **Auto max** CPU threads, enter `N` (e.g., `4`), or specify `G/B` (e.g., `4/8`).
-   - If a GPU compute backend is detected, press **Enter** to offload all layers (`-ngl 99`) or enter a custom layer count.
+   Just pick a model number — CPU cores and the best compute mode are applied automatically!
+
+---
+
+## Hardware Benchmark (CPU vs Hybrid vs Integrated GPU)
+
+Measured on **11th Gen Intel Core i5-1135G7 (4C/8T)**, **7.7 GB RAM**, **Intel Iris Xe Graphics (integrated, Vulkan0)**, on **battery**, with **`Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`** (`ctx = 2048`, auto threads `4 gen / 8 batch`):
+
+| Mode | Backend | `-ngl` | Load Time | Prompt Speed | Gen Speed | Turn Total | Process RAM |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **CPU *(recommended)*** | CPU | `0` | **`2.67 s`** | **`119.6 t/s`** | `14.1 t/s` | `7.38 s` | `1689 MB` |
+| Hybrid (`14/28`) | Vulkan | `14` | `5.44 s` | `94.8 t/s` | **`14.5 t/s`** | **`7.35 s`** | `1443 MB` |
+| GPU (Full) | Vulkan | `99` | `12.43 s` | `43.1 t/s` | `13.2 t/s` | `8.94 s` | `1441 MB` |
+
+> [!NOTE]
+> **Why CPU wins on many integrated-GPU laptops:** An iGPU shares the exact same DDR4 memory bandwidth as the CPU. Here, `Hybrid (14/28)` finished only **0.4% faster** (`7.35 s` vs `7.38 s`) while taking **2.0× longer to load** (`5.44 s` vs `2.67 s`), and full Vulkan offload was **21% slower** (`8.94 s`). `benchmark-hardware.ps1` catches this automatically (<10% gain on an iGPU) and recommends **CPU** for faster startup and better battery life — while on **discrete GPUs** (NVIDIA/AMD/Arc) or stronger APUs where Vulkan/CUDA beats CPU, it automatically selects **Hybrid** or **Full GPU**.
+
+### CPU Model Comparison (Measured on Auto Threads `-t 4 -tb 8`)
+
+| Model | Size | Load Time | Prompt Speed | Generation Speed |
+| --- | :---: | :---: | :---: | :---: |
+| `qwen.gguf` | 378 MB | `1.43 s` | `240.3 t/s` | `33.3 t/s` |
+| `Llama-3.2-1B-Instruct-Q4_K_M.gguf` | 770 MB | `3.31 s` | `159.0 t/s` | `16.0 t/s` |
+| `gemma-3-1b-it-Q4_K_M.gguf` | 769 MB | `2.26 s` | `48.3 t/s` | `10.5 t/s` |
+| `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf` | 940 MB | `3.41 s` | `59.5 t/s` | `10.4 t/s` |
+| `lfm3.gguf` | 1.05 GB | `3.08 s` | `64.6 t/s` | `9.7 t/s` |
+| `SmolLM2-1.7B-Instruct-Q4_K_M.gguf` | 1007 MB | `2.89 s` | `106.4 t/s` | `9.2 t/s` |
+
+> [!TIP]
+> **Why Auto uses `physical / logical` threads (`-t 4 -tb 8`):** On `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`, `4` generation / `8` batch threads reached **`10.4 t/s`** (`3.41 s` load) vs **`3.6 t/s`** (`7.39 s` load) when oversubscribing `8 / 8` — a **2.9× speedup** during generation.
 
 ---
 
 ## Model Catalog
 
-All `.gguf` files are stored in the repository root and ignored by git. In addition to the curated catalog below, `run.bat` **automatically discovers any extra `.gguf` file** placed in the root directory.
+All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf` files are discovered automatically.
 
 ### Standard Models (`censored`)
 
@@ -134,37 +161,29 @@ All `.gguf` files are stored in the repository root and ignored by git. In addit
 
 ---
 
-## Benchmarks (Measured on CPU)
+## Menu Shortcuts & In-Chat Commands
 
-Measured locally on **Intel Core i5-1135G7 (4 cores / 8 threads)**, **7.7 GB RAM**, `llama.cpp b13718` (`--no-ui --no-warmup`, `ctx = 2048`, `-t 4 -tb 8`):
+### Launcher Menu Shortcuts
+| Key | Action |
+| :---: | --- |
+| `1–N` | Launch the selected model immediately with auto cores and active mode |
+| `M` | Cycle compute mode: `Auto` → `CPU` → `Hybrid` → `GPU` |
+| `B` | Run `benchmark-hardware.ps1` (≤30s) and reload `hardware_profile.json` |
+| `D` | Launch `download-models.ps1` and refresh the model list |
+| `0` | Exit |
 
-| Model | Size | Load Time | Prompt Speed | Generation Speed |
-| --- | :---: | :---: | :---: | :---: |
-| `qwen.gguf` | 378 MB | `1.43 s` | `240.3 t/s` | `33.3 t/s` |
-| `Llama-3.2-1B-Instruct-Q4_K_M.gguf` | 770 MB | `3.31 s` | `159.0 t/s` | `16.0 t/s` |
-| `gemma-3-1b-it-Q4_K_M.gguf` | 769 MB | `2.26 s` | `48.3 t/s` | `10.5 t/s` |
-| `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf` | 940 MB | `3.41 s` | `59.5 t/s` | `10.4 t/s` |
-| `lfm3.gguf` | 1.05 GB | `3.08 s` | `64.6 t/s` | `9.7 t/s` |
-| `SmolLM2-1.7B-Instruct-Q4_K_M.gguf` | 1007 MB | `2.89 s` | `106.4 t/s` | `9.2 t/s` |
-
-> [!TIP]
-> **Why Auto Max uses `physical / logical` threads (`-t 4 -tb 8`):** On `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`, running with **`4` generation / `8` batch threads** achieved **`10.4 t/s`** generation (`59.5 t/s` prompt, `3.41 s` load), compared to only **`3.6 t/s`** generation (`44.2 t/s` prompt, `7.39 s` load) when oversubscribing **`8` generation / `8` batch threads** — a **2.9× speedup** during generation.
-
----
-
-## In-Chat Commands
-
+### In-Chat Commands
 | Command | Action |
 | --- | --- |
 | `/help` | Show the list of in-chat commands |
-| `/mem` | Show pinned notes (numbered), compacted turns, and active window usage |
+| `/mem` | Show pinned notes (numbered), compacted turns, and active window |
 | `/mem <fact>` | Pin a fact to temporary session memory |
 | `/mem del <n>` | Remove pinned note `#n` |
 | `/mem clear` | Clear pinned notes while keeping conversation history |
 | `/temp [0.0-2.0]` | Show or update sampling temperature live |
-| `/stats` | Show model, mode, context percentage, token totals, and average speed |
-| `/save [filename]` | Export conversation transcript to Markdown (default: `chat_YYYY-MM-DD_HHmmss.md`) |
-| `/switch` | Stop the current server and return to the model selector |
+| `/stats` | Show model, mode, context %, token totals, and average speed |
+| `/save [filename]` | Export conversation to Markdown (default: `chat_YYYY-MM-DD_HHmmss.md`) |
+| `/switch` | Stop current server and return to the model selector |
 | `/clear` | Clear chat history, pinned notes, and compacted summary |
 | `/exit` | Stop `llama-server.exe`, remove temp files, and exit *(aliases: `/quit`, `/sair`)* |
 
@@ -173,48 +192,30 @@ Measured locally on **Intel Core i5-1135G7 (4 cores / 8 threads)**, **7.7 GB RAM
 ## Configuration
 
 ### System Prompt Resolution Order
-
-`run.bat` loads the base system prompt from the first source found:
-
 1. **`system_prompt.md`** *(optional personal override — ignored by git; copy from [`system_prompt.example.md`](system_prompt.example.md))*
 2. **`memoria.md`** *(default repository prompt)*
 3. **Built-in English fallback**
 
 ### Environment Variables
 
-Override startup defaults without interactive prompts:
-
 | Variable | Default | Description |
 | --- | :---: | --- |
-| `LLM_THREADS` | Auto (`physical`) | CPU generation threads (`1` to max logical) |
-| `LLM_THREADS_BATCH` | Auto (`logical`) | CPU prompt/batch threads (`1` to max logical; inherits `LLM_THREADS` if only `LLM_THREADS` is set) |
-| `LLM_GPU_LAYERS` | `0` (CPU) | Number of model layers offloaded to GPU (`0–999`; `99` offloads all layers of small models) |
+| `LLM_MODE` | `auto` | Compute mode override: `auto`, `cpu`, `hybrid`, or `gpu` |
+| `LLM_THREADS` | Auto (`physical`) | Override CPU generation threads (`1` to max logical) |
+| `LLM_THREADS_BATCH` | Auto (`logical`) | Override CPU batch threads (`1` to max logical) |
+| `LLM_GPU_LAYERS` | Auto / profile | Force GPU offload layers (`0` = CPU, `99` = full GPU) |
 | `LLM_CTX` | `2048` | Context window size in tokens (`512–131072`) |
-| `LLM_PORT` | `18080` | Preferred local server port (`1024–65535`; auto-increments if busy unless explicitly set) |
+| `LLM_PORT` | `18080` | Preferred local port (`1024–65535`; auto-increments if busy unless explicitly set) |
 | `LLM_TEMP` | `0.6` | Initial sampling temperature (`0.0–2.0`) |
 | `LLM_VERBOSE` | `0` | Set to `1` to stream raw `llama-server.exe` startup logs |
 
-Example:
-
-```powershell
-$env:LLM_THREADS = "4"
-$env:LLM_THREADS_BATCH = "8"
-$env:LLM_CTX = "4096"
-$env:LLM_TEMP = "0.4"
-.\run.bat
-```
-
 ---
 
-## GPU Acceleration (CUDA / Vulkan)
+## GPU Acceleration (Vulkan / CUDA)
 
-The CPU-only `llama.cpp` build (`runtime-cpu\`) does not include GPU offload kernels, so `llama-server.exe --list-devices` reports `(none)` even when Windows sees a GPU (such as Intel Iris Xe Graphics).
-
-To enable GPU acceleration:
-
-1. Download a **CUDA** (NVIDIA) or **Vulkan** (AMD / Intel / NVIDIA) Windows build from [ggml-org/llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases).
-2. Extract it into **`runtime-cuda\`** or **`runtime-vulkan\`** (or `runtime-gpu\`).
-3. Run `.\run.bat` — it automatically prioritizes GPU runtimes over `runtime-cpu\`, parses `--list-devices`, and prompts for GPU layer offloading (`-ngl 99` by default).
+- **Integrated GPUs (Intel Iris/UHD, AMD Radeon) & AMD/NVIDIA GPUs**: Run `.\download-runtime.ps1 -Vulkan` (or `-Both` to also keep `runtime-cpu\`).
+- **NVIDIA CUDA (dedicated GPUs)**: Extract a CUDA release from [ggml-org/llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases) into `runtime-cuda\` — `run.bat` automatically prioritizes `runtime-cuda\` > `runtime-vulkan\` > `runtime-gpu\` > `runtime-cpu\`.
+- Run `.\benchmark-hardware.ps1` (takes ≤30s) to check whether `CPU`, `Hybrid`, or `GPU` is genuinely faster on your machine.
 
 ---
 
@@ -222,33 +223,29 @@ To enable GPU acceleration:
 
 ```mermaid
 flowchart TD
-    A["run.bat (UTF-8, smart pause)"] --> B["Detect CPU cores/threads, RAM, GPUs & runtime"]
-    B --> C["Load curated catalog + auto-discover *.gguf"]
-    C --> D["Interactive Model, Thread & GPU Selector"]
-    D --> E["Find free localhost port (18080+)"]
-    E --> F["Launch llama-server.exe (--no-ui --no-warmup)"]
-    F --> G["Poll /health until ready"]
-    G --> H["Interactive Chat Loop (/help, /mem, /temp, /stats, /save, /switch)"]
-    H -->|Prompt + on-demand time| I["SSE Streaming POST /v1/chat/completions"]
-    I --> J["Strip leading &lt;think&gt; tags &amp; stream tokens"]
-    J --> K["Record TTFT, cache_n, tokens &amp; t/s"]
-    K -->|Ctx >= 80%| L["Compact older turns to memoria_sessao.tmp"]
-    L --> H
-    H -->|/switch| M["Stop server &amp; print summary"]
-    M --> C
-    H -->|/exit| N["Stop server, delete *.tmp &amp; print summary"]
+    A["run.bat (UTF-8, smart pause)"] --> B["Auto-detect CPU cores/threads, RAM, GPU type & runtimes"]
+    B --> C["Load hardware_profile.json (if benchmarked)"]
+    C --> D["Catalog + auto-discover *.gguf"]
+    D --> E["Instant Menu (1-N, [M] Mode, [B] Benchmark, [D] Download)"]
+    E -->|"[B]"| F["benchmark-hardware.ps1 (<=30s: CPU vs Hybrid vs GPU)"]
+    F --> C
+    E -->|"1-N"| G["Pick free port & per-port *.tmp logs"]
+    G --> H["Launch llama-server.exe (CPU / Hybrid / Vulkan / CUDA)"]
+    H --> I["SSE Streaming Chat (/help, /mem, /temp, /stats, /save, /switch)"]
+    I -->|Ctx >= 80%| J["Compact older turns to memoria_sessao_<port>.tmp"]
+    J --> I
+    I -->|"/exit"| K["Stop server, clean *_<port>.tmp & print summary"]
 ```
 
 ---
 
 ## Troubleshooting
 
-- **`llama-server.exe not found`**: Extract a `llama.cpp` Windows release into `runtime-cpu\` (or `runtime-cuda\` / `runtime-vulkan\` / `runtime-gpu\`).
-- **Port already in use**: Without `LLM_PORT`, `run.bat` automatically tries ports `18080–18099`. If you set `LLM_PORT` explicitly, pick an unused port.
-- **Slow CPU generation**: Press **Enter** at the thread prompt to use **Auto max** (physical cores for generation, logical threads for batch). Forcing all Hyper-Threads during generation can cut speed by ~2–3×.
-- **Context window full**: Type `/clear` to reset context or launch with a larger window (e.g., `$env:LLM_CTX = "4096"`).
-- **GPU not offered**: Verify `.\runtime-cuda\llama-server.exe --list-devices` (or `runtime-vulkan\`) lists a compute device. The `runtime-cpu\` build is CPU-only.
-- **Verbose startup diagnostics**: Run `$env:LLM_VERBOSE = "1"; .\run.bat` to inspect full `llama-server.exe` initialization logs.
+- **`llama-server.exe not found`**: Run `.\download-runtime.ps1 -Both` (or `-Cpu` / `-Vulkan`).
+- **Hybrid / GPU slower than CPU**: Normal on integrated GPUs sharing DDR4 RAM — run `.\benchmark-hardware.ps1` so `hardware_profile.json` picks the fastest mode for your laptop.
+- **Benchmark stops early**: By design, `benchmark-hardware.ps1` enforces a 30-second budget (`-MaxSeconds 30`) to save laptop battery. Run `.\benchmark-hardware.ps1 -MaxSeconds 90 -MaxTokens 96` on AC power for a deeper test.
+- **Verbose startup diagnostics**: Run `$env:LLM_VERBOSE = "1"; .\run.bat`.
+- **Two instances at once**: Supported — each session uses its own free port (`18080–18099`) and per-port temp files (`server_out_<port>.tmp`, `server_err_<port>.tmp`, `memoria_sessao_<port>.tmp`).
 
 ---
 
