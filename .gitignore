@@ -1,0 +1,15 @@
+# Local model weights (too large for git)
+*.gguf
+
+# llama.cpp runtime binaries
+runtime-cpu/
+runtime-gpu/
+runtime-cuda/
+runtime-vulkan/
+*.zip
+
+# Temporary session and log files
+*.tmp
+memoria_sessao.tmp
+server_out.tmp
+server_err.tmp
