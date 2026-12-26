@@ -13,6 +13,10 @@ hardware_profile.json
 system_prompt.md
 chat_*.md
 
+# Python cache
+__pycache__/
+*.pyc
+
 # Temporary session and log files
 *.tmp
 memoria_sessao.tmp
