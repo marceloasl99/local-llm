@@ -2,11 +2,10 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?logo=linux&logoColor=white)](#installation--usage-by-operating-system)
 [![Release](https://img.shields.io/badge/Download-v1.1.0%20ZIP%20Bundles-2ea44f?logo=github&logoColor=white)](https://github.com/marceloasl99/local-llm/releases/latest)
-[![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)](#requirements)
-[![Backend](https://img.shields.io/badge/Backend-llama.cpp%20%7C%20Vulkan%20%7C%20CPU-orange)](#gpu-acceleration-vulkan--cuda)
+[![Backend](https://img.shields.io/badge/Backend-llama.cpp%20%7C%20Metal%20%7C%20Vulkan%20%7C%20CUDA%20%7C%20CPU-orange)](#gpu-acceleration-vulkan--cuda)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-A lightweight Windows terminal launcher for running local `.gguf` language models powered by [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server.exe`). Features a **responsive fixed-frame TUI (`tui.py`)** inspired by Claude Code / Antigravity CLI (strictly **2-line fixed header**, flexible middle viewport, **2-line fixed input + telemetry footer**), **100% automatic CPU core detection**, **dual CPU + Vulkan GPU runtime support**, a **power-aware hardware benchmark**, **built-in Web Browser UI**, an **OpenAI-compatible Local API**, and a **zero-dependency PowerShell fallback** (`--classic`).
+A lightweight cross-platform (**Windows, Linux & macOS**) terminal launcher for running local `.gguf` language models powered by [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server`). Features a **responsive fixed-frame TUI (`tui.py` v1.1.0)** inspired by Claude Code, OpenCode, and Antigravity CLI (strictly **2-line fixed header** with dropdown menus, **8 color themes**, live **`/` command autocomplete**, flexible middle viewport, **2-line fixed input + telemetry footer**), **automatic CPU/GPU hardware tuning** (**CPU, Vulkan, CUDA, and Apple Silicon Metal**), a **power-aware hardware benchmark**, **5-prompt multi-model benchmarking**, a **built-in Web Browser UI**, an **OpenAI-compatible Local API**, and zero-dependency `--classic` fallbacks on every OS.
 
 ![local-llm Responsive Fixed-Frame TUI](docs/screenshots/tui-chat.png)
 
