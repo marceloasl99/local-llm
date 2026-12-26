@@ -5,9 +5,9 @@
 [![Backend](https://img.shields.io/badge/Backend-llama.cpp%20%7C%20Vulkan%20%7C%20CPU-orange)](#gpu-acceleration-vulkan--cuda)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-A lightweight, zero-dependency Windows terminal launcher for running local `.gguf` language models powered by [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server.exe`). Designed especially for **low-end laptops and PCs with integrated GPUs**, it offers **100% automatic CPU core detection**, **dual CPU + Vulkan GPU runtime support**, a **power-aware hardware benchmark** (`CPU` vs `Hybrid` vs `GPU`), **built-in Web Browser UI**, an **OpenAI-compatible Local API**, **live SSE streaming**, and **KV-cache-friendly temporary session memory**.
+A lightweight Windows terminal launcher for running local `.gguf` language models powered by [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server.exe`). Features a **responsive fixed-frame TUI (`tui.py`)** inspired by Claude Code / Antigravity CLI (strictly **2-line fixed header**, flexible middle viewport, **2-line fixed input + telemetry footer**), **100% automatic CPU core detection**, **dual CPU + Vulkan GPU runtime support**, a **power-aware hardware benchmark**, **built-in Web Browser UI**, an **OpenAI-compatible Local API**, and a **zero-dependency PowerShell fallback** (`--classic`).
 
-![local-llm Model Launcher Menu](docs/screenshots/menu.png)
+![local-llm Responsive Fixed-Frame TUI](docs/screenshots/tui-chat.png)
 
 <p align="center">
   <a href="#key-features">Features</a> •
@@ -30,7 +30,7 @@ A lightweight, zero-dependency Windows terminal launcher for running local `.ggu
 - **One-Click Runtime & Model Installers**:
   - `download-runtime.ps1` fetches the latest Windows `llama.cpp` **Vulkan GPU** and/or **CPU** builds directly from GitHub Releases.
   - `download-models.ps1` downloads curated `Q4_K_M` models from Hugging Face with resumable `curl.exe` transfers.
-- **Instant-Launch Menu with Top Compute & Interface Bars**: Switch directly between **`[A]` Auto**, **`[C]` CPU**, **`[H]` Hybrid**, **`[G]` GPU**, **`[B]` Benchmark**, and **`[T]` Terminal / `[W]` Web Browser + Local API Server** right at the top of the menu, or press `[D]` to download models and `[R]` to install/update runtimes.
+- **Responsive Fixed-Frame TUI (`tui.py`, default when `textual` is installed)**: Adapts cleanly to any terminal resolution (tested down to `80×24` and up through `120×34` with live resizing) while keeping **exactly 2 fixed top lines** (active model/mode/Web URL + `F2–F8` quick bar) and **exactly 2 fixed bottom lines** (prompt input with history + live context bar, tokens, cache hit, `t/s`, TTFT, temperature, and state). Automatically falls back to the classic zero-dependency PowerShell CLI (`.\run.bat --classic`) if Python/Textual is not installed.
 - **Built-in Web Browser UI & OpenAI-Compatible Local API**: Always prints clickable URLs (`http://127.0.0.1:18080` for Llama Chat in your browser and `/v1/chat/completions` for local apps/scripts). Open the browser anytime with `/web` (or `[O]` in server mode) and test the API live with `[T]`.
 - **Organized Model Catalog + Auto-Discovery**: Groups models into **Standard (`censored`)** and **Uncensored (`uncensored`)** sections. Any extra `.gguf` file dropped into the folder is detected automatically.
 - **Live SSE Streaming with `<think>` Suppression**: Streams tokens live, tracks **TTFT** (*Time to First Token*), and strips leading `<think>...</think>` blocks cleanly.
@@ -40,8 +40,18 @@ A lightweight, zero-dependency Windows terminal launcher for running local `.ggu
 
 ## Screenshots
 
-### Model Launcher Menu (Top Compute & Interface Bars)
-Displays auto-detected CPU topology, free RAM, GPU classification (`integrated` / `discrete`), installed runtimes (`CPU + Vulkan`), active mode from `hardware_profile.json`, direct top-bar selectors (`[A/C/H/G]`, `[B] Benchmark`, `[T/W] Interface`), and all 11 models.
+### Responsive TUI — Live Chat & Fixed Telemetry Footer (`tui.py`)
+Real capture from `.\run.bat` running `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`: strictly 2-line fixed header, scrollable streaming chat with `/mem` recall and live API test, and 2-line fixed input + telemetry footer (`Ctx`, `Tok`, `cache`, `t/s`, `TTFT`, `Temp`, `Mem`).
+
+![Responsive TUI Chat](docs/screenshots/tui-chat.png)
+
+### Responsive TUI — Model Picker (`tui.py`)
+Fixed 2-line header + scrollable model table with sizes, tags (`censored` / `uncensored`), status, and fixed 2-line footer.
+
+![Responsive TUI Model Picker](docs/screenshots/tui-models.png)
+
+### Classic Mode Launcher Menu (`.\run.bat --classic`)
+Zero-dependency PowerShell fallback with auto-detected CPU topology, free RAM, GPU classification (`integrated` / `discrete`), installed runtimes (`CPU + Vulkan`), direct top-bar selectors (`[A/C/H/G]`, `[B] Benchmark`, `[T/W] Interface`), and all 11 models.
 
 ![Model Launcher Menu](docs/screenshots/menu.png)
 
@@ -139,6 +149,7 @@ console.log(data.choices[0].message.content);
 ### Requirements
 
 - **Windows 10 / 11** with **PowerShell 5.1+** and built-in **`curl.exe`**
+- **Python 3.10+ & `textual`** *(optional — enables the responsive fixed-header/footer TUI via `pip install -r requirements.txt`; without it, `run.bat` automatically uses the zero-dependency PowerShell UI)*
 - Vulkan-capable GPU driver *(optional; pre-installed on most modern Intel, AMD, and NVIDIA laptops)*
 
 ### Setup
@@ -149,7 +160,12 @@ console.log(data.choices[0].message.content);
    cd local-llm
    ```
 
-2. **Install `llama.cpp` runtime(s)**
+2. **Install the optional TUI (recommended)**
+   ```powershell
+   pip install -r requirements.txt
+   ```
+
+3. **Install `llama.cpp` runtime(s)**
    ```powershell
    .\download-runtime.ps1           # Interactive menu (Vulkan, CPU, or Both)
    .\download-runtime.ps1 -Both     # Recommended for benchmarking CPU vs GPU
@@ -248,7 +264,20 @@ All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf`
 
 ## Menu Shortcuts & In-Chat Commands
 
-### Launcher Menu Shortcuts
+### Responsive TUI Keybindings (`tui.py`)
+| Key | Action |
+| :---: | --- |
+| `F2` | Switch to **Models** picker |
+| `F3` | Cycle **Compute Mode** (`Auto` → `CPU` → `Hybrid` → `GPU`) |
+| `F4` | Open **Web Browser UI** in default browser |
+| `F5` | Run live **Local API & Web UI** test (`/`, `/v1/models`, `/v1/chat/completions`) |
+| `F6` | Run **`benchmark-hardware.ps1`** and reload `hardware_profile.json` |
+| `F7` | Show **Temporary Session Memory** (`/mem`) |
+| `F8` | Toggle **Terminal** vs **Server / API** interface mode |
+| `Ctrl+L` | Clear chat history & temporary memory |
+| `Ctrl+Q` | Stop `llama-server.exe` and quit |
+
+### Classic Launcher Menu Shortcuts (`.\run.bat --classic`)
 | Key | Action |
 | :---: | --- |
 | `1–N` | Launch the selected model immediately with auto cores and active mode |

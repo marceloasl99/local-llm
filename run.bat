@@ -2,6 +2,28 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 set "LLM_CLI_ARGS=%*"
+
+REM Launch the responsive fixed-header/footer Python TUI by default (pass --classic to skip)
+echo %LLM_CLI_ARGS% | find /i "--classic" >nul
+if not errorlevel 1 goto :classic
+if not exist "%~dp0tui.py" goto :classic
+python -c "import textual" >nul 2>&1
+if errorlevel 1 (
+    echo Tip: For the responsive fixed-header/footer TUI, run: pip install -r requirements.txt
+    echo Falling back to classic PowerShell mode...
+    echo.
+    goto :classic
+)
+python "%~dp0tui.py" %*
+set "RC=%errorlevel%"
+if not "%RC%"=="0" (
+    pause
+) else (
+    echo %cmdcmdline% | find /i """%~f0""" >nul && pause
+)
+exit /b %RC%
+
+:classic
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=(Get-Content -LiteralPath '%~f0' -Raw -Encoding UTF8) -split '(?m)^#===PS===\s*$',2; iex $s[1]"
 set "RC=%errorlevel%"
 if not "%RC%"=="0" (
