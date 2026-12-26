@@ -1,6 +1,6 @@
-# local-llm for macOS
+# local-llm v1.1.0 for macOS
 
-Run local `.gguf` language models on macOS using [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server`), with **native Metal GPU acceleration on Apple Silicon (M1 / M2 / M3 / M4)**, **Homebrew support on Intel Macs**, the **responsive Textual TUI** (`../tui.py`), a **built-in Web Browser UI**, an **OpenAI-compatible Local API**, and a **5-prompt multi-model benchmark suite**.
+Run local `.gguf` language models on macOS using [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server`), with **native Metal GPU acceleration on Apple Silicon (M1 / M2 / M3 / M4)**, **Homebrew support on Intel Macs**, the **responsive Textual TUI** (`../tui.py` — 8 color themes, live `/` command autocomplete, `/preset`, `/file`, `/compact`, `/copy`, `/undo`, `/doctor`, and arrow-key model selection), a **built-in Web Browser UI**, an **OpenAI-compatible Local API**, and a **5-prompt multi-model benchmark suite**.
 
 ---
 

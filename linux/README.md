@@ -1,6 +1,6 @@
-# local-llm for Linux
+# local-llm v1.1.0 for Linux
 
-Run local `.gguf` language models on Linux (`x86_64` and `arm64`) using [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server`), with **automatic CPU / Vulkan / NVIDIA CUDA runtime installation**, an **isolated Python `.venv`** (PEP 668 safe on Ubuntu 24.04 / Debian 12+ / Fedora / Arch), the **responsive Textual TUI** (`../tui.py`), a **built-in Web Browser UI**, an **OpenAI-compatible Local API**, and a **5-prompt multi-model benchmark suite**.
+Run local `.gguf` language models on Linux (`x86_64` and `arm64`) using [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server`), with **automatic CPU / Vulkan / NVIDIA CUDA runtime installation**, an **isolated Python `.venv`** (PEP 668 safe on Ubuntu 24.04 / Debian 12+ / Fedora / Arch), the **responsive Textual TUI** (`../tui.py` — 8 color themes, live `/` command autocomplete, `/preset`, `/file`, `/compact`, `/copy`, `/undo`, `/doctor`, and arrow-key model selection), a **built-in Web Browser UI**, an **OpenAI-compatible Local API**, and a **5-prompt multi-model benchmark suite**.
 
 ---
 

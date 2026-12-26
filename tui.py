@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import base64
 import datetime as dt
 import gzip
 import http.client
@@ -16,6 +17,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -36,9 +38,11 @@ from textual.widgets.selection_list import Selection
 
 import model_benchmark as mb
 
+APP_VERSION = "1.1.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 BASE_DIR = Path(os.environ.get("LOCAL_LLM_DIR") or SCRIPT_DIR).resolve()
 PROFILE_PATH = BASE_DIR / "hardware_profile.json"
+SETTINGS_PATH = BASE_DIR / "tui_settings.json"
 BENCH_SCRIPT = BASE_DIR / ("benchmark-hardware.ps1" if os.name == "nt" else "benchmark-hardware.sh")
 
 
@@ -465,7 +469,7 @@ class ComputePlan:
     source: str
 
 
-MENU_ORDER: tuple[str, ...] = ("model", "compute", "context", "config", "bench", "webapi")
+MENU_ORDER: tuple[str, ...] = ("model", "compute", "context", "config", "theme", "bench", "webapi")
 CTX_CHOICES: tuple[tuple[int, str], ...] = (
     (1024, "ultra-low RAM"),
     (2048, "default"),
@@ -480,6 +484,310 @@ TEMP_CHOICES: tuple[tuple[float, str], ...] = (
     (0.8, "Creative"),
     (1.0, "Expressive"),
 )
+
+THEMES: dict[str, dict[str, str]] = {
+    "github-dark": {
+        "label": "GitHub Dark (Default)",
+        "bg": "#0d1117",
+        "fg": "#e6edf3",
+        "surface": "#161b22",
+        "bar": "#1f2937",
+        "bar_fg": "#93c5fd",
+        "accent": "#2563eb",
+        "hover": "#334155",
+        "border": "#38bdf8",
+        "banner_bg": "#0f172a",
+        "banner_fg": "#7dd3fc",
+        "input_bg": "#111827",
+        "prefix_fg": "#facc15",
+        "muted": "#8b949e",
+        "meta": "#38bdf8",
+    },
+    "claude": {
+        "label": "Claude Warm (Terracotta)",
+        "bg": "#191715",
+        "fg": "#f3ede2",
+        "surface": "#24201c",
+        "bar": "#2e2823",
+        "bar_fg": "#f0b698",
+        "accent": "#d97757",
+        "hover": "#423830",
+        "border": "#e59a7d",
+        "banner_bg": "#221d19",
+        "banner_fg": "#f5c2a8",
+        "input_bg": "#211d1a",
+        "prefix_fg": "#e59a7d",
+        "muted": "#a89f91",
+        "meta": "#e59a7d",
+    },
+    "antigravity": {
+        "label": "Antigravity Deep Space",
+        "bg": "#080b14",
+        "fg": "#e2e8f0",
+        "surface": "#0f1526",
+        "bar": "#162038",
+        "bar_fg": "#a5b4fc",
+        "accent": "#6366f1",
+        "hover": "#233154",
+        "border": "#38bdf8",
+        "banner_bg": "#0c1222",
+        "banner_fg": "#7dd3fc",
+        "input_bg": "#0d1324",
+        "prefix_fg": "#38bdf8",
+        "muted": "#94a3b8",
+        "meta": "#818cf8",
+    },
+    "opencode": {
+        "label": "OpenCode Zinc Emerald",
+        "bg": "#09090b",
+        "fg": "#f4f4f5",
+        "surface": "#141417",
+        "bar": "#1c1c21",
+        "bar_fg": "#6ee7b7",
+        "accent": "#10b981",
+        "hover": "#27272a",
+        "border": "#34d399",
+        "banner_bg": "#111114",
+        "banner_fg": "#a7f3d0",
+        "input_bg": "#121215",
+        "prefix_fg": "#34d399",
+        "muted": "#a1a1aa",
+        "meta": "#34d399",
+    },
+    "dracula": {
+        "label": "Dracula Purple",
+        "bg": "#282a36",
+        "fg": "#f8f8f2",
+        "surface": "#21222c",
+        "bar": "#343746",
+        "bar_fg": "#bd93f9",
+        "accent": "#9568d8",
+        "hover": "#44475a",
+        "border": "#ff79c6",
+        "banner_bg": "#1e1f29",
+        "banner_fg": "#8be9fd",
+        "input_bg": "#1e1f29",
+        "prefix_fg": "#ff79c6",
+        "muted": "#9ea4c7",
+        "meta": "#8be9fd",
+    },
+    "tokyo-night": {
+        "label": "Tokyo Night",
+        "bg": "#1a1b26",
+        "fg": "#c0caf5",
+        "surface": "#16161e",
+        "bar": "#24283b",
+        "bar_fg": "#7aa2f7",
+        "accent": "#3d59a1",
+        "hover": "#2f3549",
+        "border": "#bb9af7",
+        "banner_bg": "#13141c",
+        "banner_fg": "#7dcfff",
+        "input_bg": "#15161e",
+        "prefix_fg": "#e0af68",
+        "muted": "#787c99",
+        "meta": "#7dcfff",
+    },
+    "catppuccin": {
+        "label": "Catppuccin Mocha",
+        "bg": "#1e1e2e",
+        "fg": "#cdd6f4",
+        "surface": "#181825",
+        "bar": "#313244",
+        "bar_fg": "#cba6f7",
+        "accent": "#7c5cbf",
+        "hover": "#45475a",
+        "border": "#89b4fa",
+        "banner_bg": "#151521",
+        "banner_fg": "#89dceb",
+        "input_bg": "#181825",
+        "prefix_fg": "#f9e2af",
+        "muted": "#9399b2",
+        "meta": "#89b4fa",
+    },
+    "matrix": {
+        "label": "Matrix Phosphor Green",
+        "bg": "#050a06",
+        "fg": "#bbf7d0",
+        "surface": "#0a140c",
+        "bar": "#0f2213",
+        "bar_fg": "#4ade80",
+        "accent": "#15803d",
+        "hover": "#14331b",
+        "border": "#22c55e",
+        "banner_bg": "#071209",
+        "banner_fg": "#86efac",
+        "input_bg": "#08120a",
+        "prefix_fg": "#4ade80",
+        "muted": "#4d7c5a",
+        "meta": "#22c55e",
+    },
+}
+
+SYSTEM_PRESETS: dict[str, tuple[str, float, str]] = {
+    "default": ("Default (memoria.md / system_prompt.md)", 0.6, ""),
+    "coder": (
+        "Senior Software Engineer",
+        0.2,
+        "You are a senior software engineer. Write clean, idiomatic, production-ready code with concise explanations and edge-case handling. Do not output internal reasoning.",
+    ),
+    "writer": (
+        "Editorial Writer",
+        0.75,
+        "You are a skilled writer and editor. Produce natural, engaging, well-structured prose tailored to the user's language and tone, avoiding clichés and filler.",
+    ),
+    "concise": (
+        "Ultra-Concise Assistant",
+        0.3,
+        "Answer as directly and concisely as possible. Lead with the answer in 1-3 short sentences or tight bullets. No preamble or repetition.",
+    ),
+    "analyst": (
+        "Technical & Data Analyst",
+        0.25,
+        "You are a rigorous analytical assistant. Verify calculations step by step, structure trade-offs clearly, and output strictly valid JSON/tables when requested.",
+    ),
+    "tutor": (
+        "Didactic Tutor",
+        0.5,
+        "You are a patient, clear tutor. Explain concepts step by step using concrete examples and analogies without talking down to the user.",
+    ),
+}
+
+SLASH_COMMANDS: tuple[dict[str, Any], ...] = (
+    {"cmd": "/help", "usage": "/help", "desc": "Show categorized command guide & shortcuts", "cat": "General", "aliases": ("/?",)},
+    {"cmd": "/theme", "usage": "/theme [name]", "desc": "Switch UI theme (claude, antigravity, opencode, dracula…)", "cat": "Appearance", "aliases": ("/themes",)},
+    {"cmd": "/models", "usage": "/models", "desc": "Show model & hardware-tier selector (4GB/8GB/16GB)", "cat": "Models", "aliases": ("/switch", "/model")},
+    {"cmd": "/hf", "usage": "/hf [query]", "desc": "Search trending GGUF models live on Hugging Face", "cat": "Models", "aliases": ()},
+    {"cmd": "/mode", "usage": "/mode [auto|cpu|hybrid|gpu]", "desc": "Switch compute backend (CPU / Hybrid / GPU)", "cat": "Compute", "aliases": ()},
+    {"cmd": "/ctx", "usage": "/ctx [tokens]", "desc": "Set context window size (1024–131072, live restart)", "cat": "Compute", "aliases": ("/context",)},
+    {"cmd": "/temp", "usage": "/temp [0.0-2.0]", "desc": "Show or change sampling temperature live", "cat": "Compute", "aliases": ()},
+    {"cmd": "/preset", "usage": "/preset [default|coder|writer|concise|analyst|tutor]", "desc": "Switch persona & tuned temperature preset", "cat": "Chat & Prompts", "aliases": ("/persona",)},
+    {"cmd": "/system", "usage": "/system [prompt|reset]", "desc": "View, override, or reset active system prompt", "cat": "Chat & Prompts", "aliases": ("/sys",)},
+    {"cmd": "/file", "usage": "/file [path] [question]", "desc": "Attach a local file to context (or list workspace files)", "cat": "Chat & Prompts", "aliases": ("/attach", "/files")},
+    {"cmd": "/compact", "usage": "/compact", "desc": "Compact older chat turns now to free context tokens", "cat": "Context & Memory", "aliases": ()},
+    {"cmd": "/mem", "usage": "/mem [fact|del N|clear]", "desc": "Show, pin, or manage temporary session memory", "cat": "Context & Memory", "aliases": ("/memory",)},
+    {"cmd": "/copy", "usage": "/copy [all|code]", "desc": "Copy last AI reply (or last code block) to clipboard", "cat": "Chat & Prompts", "aliases": ()},
+    {"cmd": "/undo", "usage": "/undo", "desc": "Remove the last user + AI turn from conversation", "cat": "Chat & Prompts", "aliases": ()},
+    {"cmd": "/retry", "usage": "/retry", "desc": "Regenerate the last AI response", "cat": "Chat & Prompts", "aliases": ("/regen",)},
+    {"cmd": "/stop", "usage": "/stop", "desc": "Stop in-flight streaming generation (also Esc)", "cat": "Chat & Prompts", "aliases": ()},
+    {"cmd": "/find", "usage": "/find <text>", "desc": "Search current conversation transcript", "cat": "Chat & Prompts", "aliases": ("/search",), "needs_arg": True},
+    {"cmd": "/save", "usage": "/save [file.md]", "desc": "Export conversation transcript to Markdown", "cat": "Chat & Prompts", "aliases": ("/export",)},
+    {"cmd": "/clear", "usage": "/clear", "desc": "Start a fresh chat & clear temporary memory", "cat": "Context & Memory", "aliases": ("/new",)},
+    {"cmd": "/status", "usage": "/status", "desc": "Quick live status card (model, backend, URL, theme, ctx)", "cat": "Diagnostics & API", "aliases": ()},
+    {"cmd": "/doctor", "usage": "/doctor", "desc": "Run environment, hardware, runtime & server diagnostics", "cat": "Diagnostics & API", "aliases": ()},
+    {"cmd": "/stats", "usage": "/stats", "desc": "Detailed session token, KV cache & tok/s metrics", "cat": "Diagnostics & API", "aliases": ()},
+    {"cmd": "/bench-models", "usage": "/bench-models", "desc": "Open 5-prompt multi-model benchmark suite (→ .txt)", "cat": "Benchmarks", "aliases": ()},
+    {"cmd": "/bench", "usage": "/bench", "desc": "Run hardware benchmark (CPU vs Hybrid vs GPU)", "cat": "Benchmarks", "aliases": ()},
+    {"cmd": "/web", "usage": "/web", "desc": "Open built-in Web Browser UI", "cat": "Diagnostics & API", "aliases": ("/browser", "/open")},
+    {"cmd": "/api", "usage": "/api", "desc": "Show Local OpenAI-compatible API endpoints & examples", "cat": "Diagnostics & API", "aliases": ()},
+    {"cmd": "/test-api", "usage": "/test-api", "desc": "Run live health & completion test on local server", "cat": "Diagnostics & API", "aliases": ()},
+    {"cmd": "/config", "usage": "/config", "desc": "Open Configuration dropdown menu", "cat": "Appearance", "aliases": ()},
+    {"cmd": "/version", "usage": "/version", "desc": "Display local-llm version & runtime info", "cat": "General", "aliases": ()},
+    {"cmd": "/exit", "usage": "/exit", "desc": "Stop llama-server, clean temp logs, and exit", "cat": "General", "aliases": ("/quit", "/sair")},
+)
+
+
+def _build_theme_css() -> str:
+    blocks: list[str] = []
+    for tid, p in THEMES.items():
+        cls = f"Screen.theme-{tid}"
+        blocks.append(
+            f"""
+    {cls} {{ background: {p['bg']}; color: {p['fg']}; }}
+    {cls} #top-header, {cls} #header-line-1 {{ background: {p['surface']}; color: {p['fg']}; }}
+    {cls} #header-menubar, {cls} #menubar-spacer {{ background: {p['bar']}; }}
+    {cls} .menu-trigger {{ background: {p['bar']}; color: {p['bar_fg']}; }}
+    {cls} .menu-trigger:hover {{ background: {p['hover']}; color: #ffffff; }}
+    {cls} .menu-trigger.active {{ background: {p['accent']}; color: #ffffff; }}
+    {cls} #dropdown-overlay, {cls} #slash-popup {{ background: {p['surface']}; border: round {p['border']}; }}
+    {cls} #dropdown-title, {cls} #slash-title {{ background: {p['bar']}; color: {p['fg']}; }}
+    {cls} #dropdown-list, {cls} #slash-list {{ background: {p['surface']}; color: {p['fg']}; }}
+    {cls} #main-area, {cls} #model-table, {cls} #bench-view, {cls} #bench-select, {cls} #chat-scroll, {cls} #bottom-footer {{ background: {p['bg']}; color: {p['fg']}; }}
+    {cls} #models-banner, {cls} #bench-banner {{ background: {p['banner_bg']}; color: {p['banner_fg']}; }}
+    {cls} #model-table > .datatable--cursor, {cls} #model-table:focus > .datatable--cursor {{ background: {p['accent']}; color: #ffffff; }}
+    {cls} #bench-controls, {cls} .chat-box {{ background: {p['surface']}; color: {p['fg']}; }}
+    {cls} .chat-sys {{ color: {p['muted']}; }}
+    {cls} .chat-meta {{ color: {p['meta']}; }}
+    {cls} #prompt-row {{ background: {p['input_bg']}; }}
+    {cls} #prompt-prefix {{ background: {p['input_bg']}; color: {p['prefix_fg']}; }}
+    {cls} #prompt-input {{ background: {p['input_bg']}; color: {p['fg']}; }}
+    {cls} #status-bar {{ background: {p['bar']}; color: {p['fg']}; }}
+            """
+        )
+    return "\n".join(blocks)
+
+
+def load_tui_settings() -> dict[str, Any]:
+    if SETTINGS_PATH.is_file():
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def save_tui_settings(data: dict[str, Any]) -> None:
+    try:
+        SETTINGS_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _copy_to_clipboard(text: str) -> tuple[bool, str]:
+    raw = text.encode("utf-8")
+    if os.name == "nt":
+        for cmd in (
+            ["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
+            ["clip.exe"],
+        ):
+            try:
+                res = subprocess.run(
+                    cmd,
+                    input=raw,
+                    capture_output=True,
+                    timeout=5,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if res.returncode == 0:
+                    return True, "Windows clipboard"
+            except Exception:
+                continue
+    elif sys.platform == "darwin":
+        try:
+            res = subprocess.run(["pbcopy"], input=raw, capture_output=True, timeout=5)
+            if res.returncode == 0:
+                return True, "macOS clipboard (pbcopy)"
+        except Exception:
+            pass
+    else:
+        for cmd, label in (
+            (["wl-copy"], "Wayland clipboard (wl-copy)"),
+            (["xclip", "-selection", "clipboard"], "X11 clipboard (xclip)"),
+            (["xsel", "--clipboard", "--input"], "X11 clipboard (xsel)"),
+        ):
+            if shutil.which(cmd[0]):
+                try:
+                    res = subprocess.run(cmd, input=raw, capture_output=True, timeout=5)
+                    if res.returncode == 0:
+                        return True, label
+                except Exception:
+                    continue
+
+    # Universal OSC-52 terminal clipboard + file fallback (works over headless SSH!)
+    try:
+        b64 = base64.b64encode(raw[:65536]).decode("ascii")
+        sys.__stdout__.write(f"\x1b]52;c;{b64}\x07")
+        sys.__stdout__.flush()
+    except Exception:
+        pass
+    fallback = BASE_DIR / "copied_snippet.tmp"
+    try:
+        fallback.write_text(text, encoding="utf-8")
+        return True, f"OSC-52 terminal clipboard (+ {fallback.name})"
+    except OSError:
+        return False, "clipboard unavailable"
 
 
 class MenuTrigger(Static):
@@ -596,6 +904,38 @@ class LocalLLMTui(App[None]):
     }
 
     #dropdown-list:focus {
+        border: none;
+    }
+
+    #slash-popup {
+        layer: overlay;
+        position: absolute;
+        width: 72;
+        height: auto;
+        background: #161b22;
+        border: round #38bdf8;
+        display: none;
+    }
+
+    #slash-title {
+        height: 1;
+        width: 100%;
+        background: #1e3a5f;
+        color: #e2e8f0;
+        padding: 0 1;
+        text-style: bold;
+    }
+
+    #slash-list {
+        width: 100%;
+        height: auto;
+        max-height: 10;
+        background: #161b22;
+        border: none;
+        padding: 0;
+    }
+
+    #slash-list:focus {
         border: none;
     }
 
@@ -768,7 +1108,7 @@ class LocalLLMTui(App[None]):
         padding: 0 1;
         overflow: hidden;
     }
-    """
+    """ + _build_theme_css()
 
     BINDINGS = [
         Binding("f2", "open_menu_model", "Model", show=False),
@@ -778,7 +1118,9 @@ class LocalLLMTui(App[None]):
         Binding("f6", "open_menu_bench", "Bench", show=False),
         Binding("f7", "open_menu_webapi", "API", show=False),
         Binding("f8", "show_mem", "Mem", show=False),
-        Binding("escape", "close_dropdown", "Close", show=False),
+        Binding("f9", "open_menu_theme", "Theme", show=False),
+        Binding("tab", "complete_slash_or_focus", "Complete", show=False, priority=True),
+        Binding("escape", "close_dropdown", "Close", show=False, priority=True),
         Binding("ctrl+l", "clear_chat", "Clear", show=False),
         Binding("ctrl+q", "quit_app", "Quit", show=False),
     ]
@@ -788,6 +1130,7 @@ class LocalLLMTui(App[None]):
         initial_interface: str = "terminal",
         auto_model: str | None = None,
         run_bench_first: bool = False,
+        initial_theme: str | None = None,
     ) -> None:
         super().__init__()
         self.hw = detect_hardware()
@@ -795,7 +1138,14 @@ class LocalLLMTui(App[None]):
         self.gpu_vram_gb = mb.parse_gpu_vram_gb(self.runtimes["gpu_devices"])
         self.models = load_models()
         self.hw_profile = load_hardware_profile(self.hw["cpu_name"])
-        self.base_prompt, self.prompt_source = resolve_system_prompt()
+        self.default_base_prompt, self.default_prompt_source = resolve_system_prompt()
+        self.base_prompt = self.default_base_prompt
+        self.prompt_source = self.default_prompt_source
+        self.active_preset = "default"
+
+        self.settings = load_tui_settings()
+        req_theme = (initial_theme or os.environ.get("LLM_THEME") or self.settings.get("theme") or "github-dark").strip().lower()
+        self.theme_name = req_theme if req_theme in THEMES else "github-dark"
 
         self.explicit_port = bool(os.environ.get("LLM_PORT", "").strip())
         self.base_port = _env_int("LLM_PORT", 18080, 1024, 65535)
@@ -865,6 +1215,11 @@ class LocalLLMTui(App[None]):
         self._history_idx: int = 0
         self._open_menu: str | None = None
         self._preserve_notes_on_restart: bool = False
+        self._slash_open: bool = False
+        self._slash_matches: list[tuple[str, str, bool]] = []
+        self._suppress_slash_change: bool = False
+        self._cancel_stream = threading.Event()
+        self._staged_files: list[tuple[str, str]] = []
 
         atexit.register(self._stop_server_sync)
 
@@ -945,6 +1300,7 @@ class LocalLLMTui(App[None]):
                 yield MenuTrigger("", "compute", id="menu-compute")
                 yield MenuTrigger("", "context", id="menu-context")
                 yield MenuTrigger("", "config", id="menu-config")
+                yield MenuTrigger("", "theme", id="menu-theme")
                 yield MenuTrigger("", "bench", id="menu-bench")
                 yield MenuTrigger("", "webapi", id="menu-webapi")
                 yield Static("", id="menubar-spacer")
@@ -970,13 +1326,22 @@ class LocalLLMTui(App[None]):
             yield Static("", id="dropdown-title", markup=True)
             yield OptionList(id="dropdown-list")
 
+        with Vertical(id="slash-popup"):
+            yield Static("", id="slash-title", markup=True)
+            yield OptionList(id="slash-list")
+
         with Vertical(id="bottom-footer"):
             with Horizontal(id="prompt-row"):
                 yield Static(" > ", id="prompt-prefix")
-                yield Input(placeholder="↑/↓ + Enter to pick model, type # (1-22), or /help...", id="prompt-input")
+                yield Input(
+                    placeholder="↑/↓ + Enter to pick model, type / for commands, or # (1-22)...",
+                    id="prompt-input",
+                    select_on_focus=False,
+                )
             yield Static("", id="status-bar", markup=True)
 
     def on_mount(self) -> None:
+        self._apply_theme(self.theme_name, persist=False, notify_user=False)
         self._populate_model_table()
         self._refresh_chrome()
         self.set_interval(0.5, self._on_tick)
@@ -994,6 +1359,8 @@ class LocalLLMTui(App[None]):
         self._refresh_chrome()
         if self._open_menu:
             self._position_dropdown(self._open_menu)
+        if self._slash_open:
+            self._position_slash_popup()
 
     def _on_tick(self) -> None:
         if self.busy and self.gen_started_at is not None:
@@ -1079,21 +1446,22 @@ class LocalLLMTui(App[None]):
                     f" │ [green]{rich_escape(self.active_url)}[/green]"
                 )
             else:
-                h1 = f"[bold cyan]local-llm[/bold cyan] │ [white]{rich_escape(_truncate_line(f'{mdl_name} [{tag}] │ {mode_short}{ctx_part}', max(10, inner_w - 12)))}[/white]"
+                h1 = f"[bold cyan]local-llm v{APP_VERSION}[/bold cyan] │ [white]{rich_escape(_truncate_line(f'{mdl_name} [{tag}] │ {mode_short}{ctx_part}', max(10, inner_w - 18)))}[/white]"
         else:
             installed = sum(1 for m in self.models if m["exists"])
-            tail = f"Select a model ({installed}/{len(self.models)}) │ {mode_short} │ Ctx {self.ctx_size}"
-            h1 = f"[bold cyan]local-llm[/bold cyan] │ {rich_escape(_truncate_line(tail, max(10, inner_w - 12)))}"
+            tail = f"Select a model ({installed}/{len(self.models)}) │ {mode_short} │ Ctx {self.ctx_size} │ Theme:{self.theme_name}"
+            h1 = f"[bold cyan]local-llm v{APP_VERSION}[/bold cyan] │ {rich_escape(_truncate_line(tail, max(10, inner_w - 18)))}"
 
         self.query_one("#header-line-1", Static).update(h1)
 
         # Header Line 2 (strictly 1 line clickable dropdown menu bar)
-        if width >= 108:
+        if width >= 122:
             labels = {
                 "model": "▾ Model [bold cyan]\\[F2][/bold cyan]",
                 "compute": "▾ Compute [bold cyan]\\[F3][/bold cyan]",
                 "context": "▾ Context [bold cyan]\\[F4][/bold cyan]",
                 "config": "▾ Config [bold cyan]\\[F5][/bold cyan]",
+                "theme": "▾ Theme [bold cyan]\\[F9][/bold cyan]",
                 "bench": "▾ Bench [bold cyan]\\[F6][/bold cyan]",
                 "webapi": "▾ API [bold cyan]\\[F7][/bold cyan]",
                 "quit": "[bold red]\\[Ctrl+Q][/bold red] Quit",
@@ -1104,6 +1472,7 @@ class LocalLLMTui(App[None]):
                 "compute": "▾Mode",
                 "context": "▾Ctx",
                 "config": "▾Cfg",
+                "theme": "▾Theme",
                 "bench": "▾Bench",
                 "webapi": "▾API",
                 "quit": "\\[^Q]",
@@ -1482,11 +1851,215 @@ class LocalLLMTui(App[None]):
             )
         else:
             self._append_widget(
-                "[dim]Type a message, or use /help, /web, /api, /mem <fact>, /temp, /stats, /save, /models.[/dim]",
+                "[dim]Type / to autocomplete commands (/theme, /compact, /preset, /file, /copy, /undo, /doctor, /help)…[/dim]",
                 "chat-sys",
             )
         self._refresh_chrome()
         self.query_one("#prompt-input", Input).focus()
+
+    def _apply_theme(self, theme_id: str, persist: bool = True, notify_user: bool = True) -> None:
+        tid = theme_id.strip().lower()
+        if tid not in THEMES:
+            self.notify(f"Unknown theme '{theme_id}'. Available: {', '.join(THEMES)}", severity="warning")
+            return
+        self.theme_name = tid
+        for k in THEMES:
+            self.screen.set_class(k == tid, f"theme-{k}")
+        if persist:
+            self.settings["theme"] = tid
+            save_tui_settings(self.settings)
+        self._refresh_chrome()
+        if notify_user:
+            self.notify(f"Theme: {THEMES[tid]['label']}")
+
+    def _workspace_attachable_files(self, limit: int = 16) -> list[Path]:
+        skip_ext = {".gguf", ".tmp", ".zip", ".gz", ".pyc", ".exe", ".dll", ".so", ".dylib", ".png", ".jpg", ".ico"}
+        skip_dirs = {"runtime-cpu", "runtime-vulkan", "runtime-cuda", "runtime-metal", "runtime-gpu", "__pycache__", ".git", ".venv", "dist"}
+        found: list[Path] = []
+        for p in sorted(BASE_DIR.iterdir(), key=lambda x: x.name.lower()):
+            if p.name in skip_dirs or p.name.startswith("."):
+                continue
+            if p.is_file() and p.suffix.lower() not in skip_ext and p.stat().st_size <= 512 * 1024:
+                found.append(p)
+                if len(found) >= limit:
+                    break
+        return found
+
+    def _get_slash_matches(self, raw_val: str) -> list[tuple[str, str, bool]]:
+        if not raw_val.startswith("/"):
+            return []
+        body = raw_val
+        if " " in body:
+            cmd_part, arg_part = body.split(" ", 1)
+            cmd_low = cmd_part.lower()
+            arg_low = arg_part.strip().lower()
+            out: list[tuple[str, str, bool]] = []
+            if cmd_low in ("/theme", "/themes"):
+                for tid, meta in THEMES.items():
+                    if not arg_low or arg_low in tid or arg_low in meta["label"].lower():
+                        mark = "●" if tid == self.theme_name else " "
+                        out.append((f"/theme {tid}", f"{mark} /theme {tid:<14} {meta['label']}", False))
+            elif cmd_low == "/mode":
+                for m_key, m_desc in (
+                    ("auto", "Smart auto-selected backend"),
+                    ("cpu", "CPU only (-ngl 0)"),
+                    ("hybrid", "Hybrid CPU + ~50% GPU layers"),
+                    ("gpu", "Full GPU offload (-ngl 99)"),
+                ):
+                    if not arg_low or m_key.startswith(arg_low):
+                        mark = "●" if m_key == self.compute_mode else " "
+                        out.append((f"/mode {m_key}", f"{mark} /mode {m_key:<15} {m_desc}", False))
+            elif cmd_low in ("/ctx", "/context"):
+                for sz, desc in CTX_CHOICES:
+                    s_sz = str(sz)
+                    if not arg_low or s_sz.startswith(arg_low):
+                        mark = "●" if sz == self.ctx_size else " "
+                        out.append((f"/ctx {s_sz}", f"{mark} /ctx {s_sz:<16} {desc}", False))
+            elif cmd_low == "/temp":
+                for tv, desc in TEMP_CHOICES:
+                    s_tv = f"{tv:.1f}"
+                    if not arg_low or s_tv.startswith(arg_low):
+                        mark = "●" if abs(self.temperature - tv) < 0.01 else " "
+                        out.append((f"/temp {s_tv}", f"{mark} /temp {s_tv:<15} {desc}", False))
+            elif cmd_low in ("/preset", "/persona"):
+                for pk, (plabel, ptemp, _) in SYSTEM_PRESETS.items():
+                    if not arg_low or arg_low in pk or arg_low in plabel.lower():
+                        mark = "●" if pk == self.active_preset else " "
+                        out.append((f"/preset {pk}", f"{mark} /preset {pk:<13} {plabel} (T={ptemp})", False))
+            elif cmd_low == "/copy":
+                for ck, cdesc in (("all", "Copy entire last AI response"), ("code", "Copy last fenced code block only")):
+                    if not arg_low or ck.startswith(arg_low):
+                        out.append((f"/copy {ck}", f"  /copy {ck:<15} {cdesc}", False))
+            elif cmd_low in ("/system", "/sys"):
+                if not arg_low or "reset".startswith(arg_low):
+                    out.append(("/system reset", "  /system reset         Restore default system prompt", False))
+            elif cmd_low in ("/mem", "/memory"):
+                for mk, mdesc in (("clear", "Clear all pinned notes"), ("del 1", "Delete pinned note #1")):
+                    if not arg_low or mk.startswith(arg_low):
+                        out.append((f"/mem {mk}", f"  /mem {mk:<16} {mdesc}", False))
+            elif cmd_low in ("/file", "/attach") and " " not in arg_part.strip():
+                for fp in self._workspace_attachable_files(limit=12):
+                    if not arg_low or arg_low in fp.name.lower():
+                        kb = max(1, fp.stat().st_size // 1024)
+                        out.append((f"/file {fp.name} ", f"  /file {fp.name:<24} ({kb} KB)", True))
+            return out
+
+        q = body.lower()
+        prefix_hits: list[tuple[str, str, bool]] = []
+        sub_hits: list[tuple[str, str, bool]] = []
+        for entry in SLASH_COMMANDS:
+            cmd = entry["cmd"]
+            usage = entry["usage"]
+            desc = entry["desc"]
+            aliases = entry.get("aliases", ())
+            needs_arg = bool(entry.get("needs_arg", False))
+            fill = f"{cmd} " if needs_arg else cmd
+            label = f"  {usage:<28} {desc}"
+            if cmd.startswith(q) or any(a.startswith(q) for a in aliases):
+                prefix_hits.append((fill, label, needs_arg))
+            elif q[1:] and (q[1:] in cmd[1:] or q[1:] in desc.lower() or any(q[1:] in a for a in aliases)):
+                sub_hits.append((fill, label, needs_arg))
+        return prefix_hits + sub_hits
+
+    def _position_slash_popup(self) -> None:
+        if not self._slash_matches:
+            return
+        screen_w = max(40, self.size.width or 100)
+        screen_h = max(16, self.size.height or 24)
+        max_vis = min(len(self._slash_matches), max(3, min(10, screen_h - 8)))
+        popup_h = max_vis + 3  # 1 title + max_vis rows + 2 border lines
+        y = max(2, screen_h - 2 - popup_h)
+        panel_w = min(82, max(38, screen_w - 2))
+
+        popup = self.query_one("#slash-popup", Vertical)
+        slist = self.query_one("#slash-list", OptionList)
+        popup.styles.width = panel_w
+        popup.styles.offset = (1, y)
+        slist.styles.height = max_vis
+
+    def _update_slash_popup(self, raw_val: str) -> None:
+        matches = self._get_slash_matches(raw_val)
+        if not matches:
+            self._close_slash_popup()
+            return
+        if self._open_menu:
+            self._open_menu = None
+            self.query_one("#dropdown-overlay", Vertical).styles.display = "none"
+            self._refresh_chrome()
+
+        self._slash_matches = matches
+        self._slash_open = True
+        slist = self.query_one("#slash-list", OptionList)
+        title = self.query_one("#slash-title", Static)
+        title.update(
+            rich_escape(f"Commands ({len(matches)})  │  ↑/↓ Select  │  Tab Auto-fill  │  Enter Run  │  Esc Close")
+        )
+        slist.clear_options()
+        slist.add_options([Option(lbl, id=f"slash:{i}") for i, (_, lbl, _) in enumerate(matches)])
+        slist.highlighted = 0
+        self._position_slash_popup()
+        self.query_one("#slash-popup", Vertical).styles.display = "block"
+
+    def _close_slash_popup(self) -> None:
+        if not self._slash_open:
+            return
+        self._slash_open = False
+        self._slash_matches = []
+        self.query_one("#slash-popup", Vertical).styles.display = "none"
+
+    def _set_input_silently(self, value: str, suppress_popup: bool = False) -> None:
+        inp = self.query_one("#prompt-input", Input)
+        self._suppress_slash_change = suppress_popup
+        inp.value = value
+        inp.cursor_position = len(value)
+
+    def action_complete_slash_or_focus(self) -> None:
+        inp = self.query_one("#prompt-input", Input)
+        if self._slash_open and self._slash_matches and self.focused is inp:
+            slist = self.query_one("#slash-list", OptionList)
+            idx = slist.highlighted if slist.highlighted is not None else 0
+            idx = max(0, min(len(self._slash_matches) - 1, idx))
+            fill_text, _lbl, _needs = self._slash_matches[idx]
+            # Tab on a top-level command with sub-arguments adds a trailing space to open sub-options
+            cmd_only = fill_text.strip()
+            has_sub = cmd_only in ("/theme", "/mode", "/ctx", "/temp", "/preset", "/copy", "/system", "/mem", "/file", "/hf", "/save")
+            new_val = (cmd_only + " ") if (has_sub and " " not in fill_text.strip()) else fill_text
+            inp.value = new_val
+            inp.cursor_position = len(new_val)
+            return
+        self.screen.focus_next()
+
+    @on(Input.Changed, "#prompt-input")
+    def _on_prompt_changed(self, event: Input.Changed) -> None:
+        if self._suppress_slash_change:
+            self._suppress_slash_change = False
+            return
+        if event.value.startswith("/"):
+            self._update_slash_popup(event.value)
+        elif self._slash_open:
+            self._close_slash_popup()
+
+    @on(OptionList.OptionSelected, "#slash-list")
+    def _on_slash_option_selected(self, event: OptionList.OptionSelected) -> None:
+        oid = str(event.option.id or "")
+        if not oid.startswith("slash:"):
+            return
+        idx = int(oid.split(":", 1)[1])
+        if not (0 <= idx < len(self._slash_matches)):
+            return
+        fill_text, _lbl, needs_more = self._slash_matches[idx]
+        inp = self.query_one("#prompt-input", Input)
+        inp.focus()
+        if needs_more:
+            inp.value = fill_text
+            inp.cursor_position = len(fill_text)
+        else:
+            self._close_slash_popup()
+            self._set_input_silently("", suppress_popup=True)
+            cmd_txt = fill_text.strip()
+            self._input_history.append(cmd_txt)
+            self._history_idx = len(self._input_history)
+            self._handle_command(cmd_txt)
 
     def _launch_highlighted_model(self) -> None:
         table = self.query_one("#model-table", DataTable)
@@ -1506,8 +2079,34 @@ class LocalLLMTui(App[None]):
 
     @on(Input.Submitted, "#prompt-input")
     def _on_prompt_submitted(self, event: Input.Submitted) -> None:
-        text = event.value.strip()
-        event.input.value = ""
+        raw_input = event.value
+        text = raw_input.strip()
+
+        # If slash autocomplete popup is open, resolve the highlighted suggestion cleanly
+        if self._slash_open and self._slash_matches and text.startswith("/"):
+            slist = self.query_one("#slash-list", OptionList)
+            idx = slist.highlighted if slist.highlighted is not None else 0
+            idx = max(0, min(len(self._slash_matches) - 1, idx))
+            fill_text, _lbl, needs_more = self._slash_matches[idx]
+            typed_cmd = text.split(None, 1)[0].lower()
+            known_exact = any(
+                typed_cmd == e["cmd"] or typed_cmd in e.get("aliases", ())
+                for e in SLASH_COMMANDS
+            )
+            # Use highlighted suggestion if user moved cursor down OR typed a partial command prefix
+            if idx > 0 or not known_exact or " " in fill_text.strip():
+                if needs_more:
+                    event.input.value = fill_text
+                    event.input.cursor_position = len(fill_text)
+                    return
+                text = fill_text.strip()
+            elif needs_more and " " not in text:
+                event.input.value = fill_text
+                event.input.cursor_position = len(fill_text)
+                return
+
+        self._close_slash_popup()
+        self._set_input_silently("", suppress_popup=True)
         if not text:
             if self.query_one("#main-area", ContentSwitcher).current == "models-view":
                 self._launch_highlighted_model()
@@ -1556,6 +2155,31 @@ class LocalLLMTui(App[None]):
             return
 
         inp = self.query_one("#prompt-input", Input)
+
+        # Navigate slash autocomplete suggestions while keeping focus inside #prompt-input
+        if self._slash_open and self._slash_matches and self.focused is inp:
+            slist = self.query_one("#slash-list", OptionList)
+            if event.key == "down":
+                slist.action_cursor_down()
+                event.prevent_default()
+                event.stop()
+                return
+            if event.key == "up":
+                slist.action_cursor_up()
+                event.prevent_default()
+                event.stop()
+                return
+            if event.key == "pagedown":
+                slist.action_page_down()
+                event.prevent_default()
+                event.stop()
+                return
+            if event.key == "pageup":
+                slist.action_page_up()
+                event.prevent_default()
+                event.stop()
+                return
+
         current_view = self.query_one("#main-area", ContentSwitcher).current
 
         # In Models view, let arrows/paging always move the model table and
@@ -1568,6 +2192,7 @@ class LocalLLMTui(App[None]):
                     inp.focus()
                     inp.value = ch
                     inp.cursor_position = 1
+                    self.call_after_refresh(lambda: setattr(inp, "cursor_position", len(inp.value)))
                     event.prevent_default()
                     event.stop()
                     return
@@ -1605,17 +2230,25 @@ class LocalLLMTui(App[None]):
             event.prevent_default()
 
     def _send_chat_message(self, user_text: str) -> None:
+        self._cancel_stream.clear()
         self.busy = True
         self.status_state = "Thinking"
         self.gen_started_at = time.monotonic()
-        self.messages.append({"role": "user", "content": user_text})
+
+        effective_text = user_text
+        if self._staged_files:
+            blocks = [f"### Attached file: `{fname}`\n```\n{fbody}\n```" for fname, fbody in self._staged_files]
+            effective_text = "\n\n".join(blocks) + f"\n\n{user_text}"
+            self._staged_files.clear()
+
+        self.messages.append({"role": "user", "content": effective_text})
 
         payload_msgs = list(self.messages)
         if RX_TEMPO.search(user_text):
             now_str = dt.datetime.now().strftime("%A, %Y-%m-%d %H:%M:%S")
             payload_msgs[-1] = {
                 "role": "user",
-                "content": f"{user_text} (current local date/time: {now_str})",
+                "content": f"{effective_text} (current local date/time: {now_str})",
             }
 
         self._append_widget(f"[bold yellow]You:[/bold yellow] {rich_escape(user_text)}", "chat-msg")
@@ -1668,7 +2301,11 @@ class LocalLLMTui(App[None]):
                 err_body = resp.read().decode("utf-8", errors="replace")
                 raise RuntimeError(f"HTTP {resp.status}: {err_body[:240]}")
 
+            cancelled = False
             while True:
+                if self._cancel_stream.is_set():
+                    cancelled = True
+                    break
                 raw_line = resp.readline()
                 if not raw_line:
                     break
@@ -1739,6 +2376,8 @@ class LocalLLMTui(App[None]):
                 reply_parts.append(pending.strip())
 
             full_reply = "".join(reply_parts).strip()
+            if cancelled:
+                full_reply = (full_reply + "\n[stopped]").strip() if full_reply else "[Generation stopped]"
             total_s = time.monotonic() - t0
             self.call_from_thread(self._on_stream_done, original_user, full_reply, usage, timings, ttft, total_s)
         except Exception as exc:
@@ -1930,6 +2569,16 @@ class LocalLLMTui(App[None]):
                     highlight_id = oid
             return title, opts, highlight_id
 
+        if menu_key == "theme":
+            title = "UI Color Themes  (/theme)"
+            for tid, meta in THEMES.items():
+                dot = "●" if self.theme_name == tid else " "
+                oid = f"theme:{tid}"
+                opts.append(Option(f"{dot} {meta['label']:<28} ({tid})", id=oid))
+                if self.theme_name == tid:
+                    highlight_id = oid
+            return title, opts, highlight_id
+
         if menu_key == "config":
             title = "Configuration & Session"
             for t_val, desc in TEMP_CHOICES:
@@ -1940,12 +2589,16 @@ class LocalLLMTui(App[None]):
                 if is_cur:
                     highlight_id = oid
             opts.append(None)
+            opts.append(Option(f"  Theme: {THEMES[self.theme_name]['label']}…", id="act:theme"))
+            opts.append(Option(f"  Persona Preset: {self.active_preset}…", id="act:preset"))
             opts.append(Option(f"{'●' if self.interface_mode == 'terminal' else ' '} Mode: Terminal + Web/API", id="iface:terminal"))
             opts.append(Option(f"{'●' if self.interface_mode == 'server' else ' '} Mode: Web Browser + Local API", id="iface:server"))
             ui_txt = "Disabled (--no-ui)" if self.disable_ui else "Enabled (--ui)"
             opts.append(Option(f"  Web UI: {ui_txt}", id="ui:toggle"))
             opts.append(Option(f"  Auto-Compact at: {int(round(self.ctx_trim_pct * 100))}% ctx", id="trim:cycle"))
             opts.append(None)
+            opts.append(Option("  Compact Older Turns Now (/compact)", id="act:compact"))
+            opts.append(Option("  Run Environment Doctor (/doctor)", id="act:doctor"))
             opts.append(Option(f"  Show Temporary Memory ({len(self.pinned_notes)})", id="act:mem"))
             opts.append(Option("  Clear History & Memory (/clear)", id="act:clear"))
             opts.append(Option("  Export Chat to Markdown (/save)", id="act:save"))
@@ -1976,6 +2629,7 @@ class LocalLLMTui(App[None]):
         olist.styles.max_height = max_list_h
 
     def open_dropdown(self, menu_key: str) -> None:
+        self._close_slash_popup()
         title, opts, highlight_id = self._build_dropdown_spec(menu_key)
         self._open_menu = menu_key
         overlay = self.query_one("#dropdown-overlay", Vertical)
@@ -1998,15 +2652,21 @@ class LocalLLMTui(App[None]):
         olist.focus()
 
     def action_close_dropdown(self) -> None:
-        if not self._open_menu:
+        if self._open_menu:
+            self._open_menu = None
+            self.query_one("#dropdown-overlay", Vertical).styles.display = "none"
+            self._refresh_chrome()
+            if self.query_one("#main-area", ContentSwitcher).current == "models-view":
+                self.query_one("#model-table", DataTable).focus()
+            else:
+                self.query_one("#prompt-input", Input).focus()
             return
-        self._open_menu = None
-        self.query_one("#dropdown-overlay", Vertical).styles.display = "none"
-        self._refresh_chrome()
-        if self.query_one("#main-area", ContentSwitcher).current == "models-view":
-            self.query_one("#model-table", DataTable).focus()
-        else:
-            self.query_one("#prompt-input", Input).focus()
+        if self._slash_open:
+            self._close_slash_popup()
+            return
+        if self.busy and self._streaming_widget is not None:
+            self._cancel_stream.set()
+            self.notify("Stopping generation…")
 
     @on(OptionList.OptionSelected, "#dropdown-list")
     def _on_dropdown_selected(self, event: OptionList.OptionSelected) -> None:
@@ -2084,8 +2744,23 @@ class LocalLLMTui(App[None]):
             self.notify(f"Auto-compact threshold: {int(round(self.ctx_trim_pct * 100))}% ctx")
             return
 
+        if group == "theme":
+            self._apply_theme(value)
+            return
+
         if group == "act":
-            if value == "mem":
+            if value == "theme":
+                self.open_dropdown("theme")
+            elif value == "preset":
+                inp = self.query_one("#prompt-input", Input)
+                inp.focus()
+                inp.value = "/preset "
+                inp.cursor_position = len(inp.value)
+            elif value == "compact":
+                self._handle_command("/compact")
+            elif value == "doctor":
+                self._handle_command("/doctor")
+            elif value == "mem":
                 self.action_show_mem()
             elif value == "clear":
                 self.action_clear_chat()
@@ -2121,6 +2796,9 @@ class LocalLLMTui(App[None]):
 
     def action_open_menu_webapi(self) -> None:
         self.toggle_dropdown("webapi")
+
+    def action_open_menu_theme(self) -> None:
+        self.toggle_dropdown("theme")
 
     def action_show_bench_models(self) -> None:
         self._populate_bench_list()
@@ -2236,6 +2914,46 @@ class LocalLLMTui(App[None]):
             )
             self._start_model(self.active_model, preserve_notes=True)
 
+    def _manual_compact_context(self, keep_turns: int = 2) -> int:
+        keep_msgs = max(0, keep_turns * 2)
+        compacted = 0
+        while (len(self.messages) - 1) > keep_msgs and len(self.messages) >= 3:
+            u_old = self.messages.pop(1)["content"]
+            a_old = self.messages.pop(1)["content"]
+            self.older_summary.append(
+                f"U: {_compact_turn_text(u_old)} | AI: {_compact_turn_text(a_old)}"
+            )
+            compacted += 1
+        while len(self.older_summary) > self.max_summary_items:
+            self.older_summary.pop(0)
+        if compacted > 0:
+            self._save_mem_temp()
+        return compacted
+
+    def _apply_preset(self, preset_key: str) -> None:
+        pk = preset_key.strip().lower()
+        if pk not in SYSTEM_PRESETS:
+            self.notify(f"Unknown preset '{preset_key}'. Options: {', '.join(SYSTEM_PRESETS)}", severity="warning")
+            return
+        label, temp, prompt_txt = SYSTEM_PRESETS[pk]
+        self.active_preset = pk
+        if pk == "default":
+            self.base_prompt = self.default_base_prompt
+            self.prompt_source = self.default_prompt_source
+        else:
+            self.base_prompt = prompt_txt
+            self.prompt_source = f"preset:{pk}"
+        self.temperature = temp
+        if self.messages:
+            self.messages[0] = {"role": "system", "content": self._build_sys_msg()}
+        self._refresh_chrome()
+        self.query_one("#main-area", ContentSwitcher).current = "chat-view"
+        self._append_widget(
+            f"[cyan]Active persona preset:[/cyan] [bold white]{rich_escape(label)}[/bold white] "
+            f"([yellow]{pk}[/yellow], Temp={temp:.2f})",
+            "chat-sys",
+        )
+
     def _handle_command(self, cmd_line: str) -> None:
         parts = cmd_line.split(None, 1)
         cmd = parts[0].lower()
@@ -2244,13 +2962,27 @@ class LocalLLMTui(App[None]):
         if cmd in ("/exit", "/quit", "/sair"):
             self.action_quit_app()
             return
-        if cmd in ("/models", "/switch"):
+        if cmd in ("/version", "/ver"):
+            self.query_one("#main-area", ContentSwitcher).current = "chat-view"
+            self._append_widget(
+                f"[bold cyan]local-llm v{APP_VERSION}[/bold cyan] │ Python {platform.python_version()} │ "
+                f"{platform.system()} {platform.release()} ({platform.machine()}) │ Theme: {self.theme_name}",
+                "chat-box",
+            )
+            return
+        if cmd in ("/theme", "/themes"):
+            if not arg:
+                self.open_dropdown("theme")
+            else:
+                self._apply_theme(arg)
+            return
+        if cmd in ("/models", "/switch", "/model"):
             self.action_show_models()
             return
         if cmd == "/config":
             self.open_dropdown("config")
             return
-        if cmd == "/ctx":
+        if cmd in ("/ctx", "/context"):
             if not arg:
                 self.open_dropdown("context")
             elif arg.isdigit():
@@ -2264,31 +2996,228 @@ class LocalLLMTui(App[None]):
         if cmd == "/hf":
             self._fetch_hf_trending(arg)
             return
-        if cmd == "/help":
+        if cmd in ("/preset", "/persona"):
+            if not arg:
+                self.query_one("#main-area", ContentSwitcher).current = "chat-view"
+                lines = ["[bold cyan]Persona Presets (/preset <name>)[/bold cyan]"]
+                for pk, (plabel, ptemp, _) in SYSTEM_PRESETS.items():
+                    dot = "●" if pk == self.active_preset else " "
+                    lines.append(f"  {dot} [yellow]{pk:<10}[/yellow] {rich_escape(plabel)} (Temp={ptemp:.2f})")
+                self._append_widget("\n".join(lines), "chat-box")
+            else:
+                self._apply_preset(arg)
+            return
+        if cmd in ("/system", "/sys"):
+            self.query_one("#main-area", ContentSwitcher).current = "chat-view"
+            if not arg:
+                self._append_widget(
+                    f"[bold cyan]Active System Prompt[/bold cyan] [dim](source: {rich_escape(self.prompt_source)})[/dim]\n"
+                    f"{rich_escape(self.base_prompt)}",
+                    "chat-box",
+                )
+            elif arg.lower() == "reset":
+                self._apply_preset("default")
+                self.notify("System prompt reset to default.")
+            else:
+                self.base_prompt = arg
+                self.prompt_source = "custom (/system)"
+                self.active_preset = "custom"
+                if self.messages:
+                    self.messages[0] = {"role": "system", "content": self._build_sys_msg()}
+                self._append_widget(f"[yellow]System prompt updated ({len(arg)} chars).[/yellow]", "chat-sys")
+            return
+        if cmd in ("/file", "/attach", "/files"):
+            self.query_one("#main-area", ContentSwitcher).current = "chat-view"
+            if not arg or cmd == "/files":
+                files = self._workspace_attachable_files(limit=20)
+                lines = ["[bold cyan]Workspace Text/Code Files  (/file <name> [question])[/bold cyan]"]
+                if not files:
+                    lines.append("  [dim](no text/code files found in workspace)[/dim]")
+                else:
+                    for fp in files:
+                        lines.append(f"  [white]{rich_escape(fp.name):<34}[/white] ({max(1, fp.stat().st_size // 1024)} KB)")
+                self._append_widget("\n".join(lines), "chat-box")
+                return
+            fparts = arg.split(None, 1)
+            raw_path = fparts[0].strip("\"'")
+            question = fparts[1].strip() if len(fparts) > 1 else ""
+            cand = Path(raw_path)
+            if not cand.is_absolute():
+                cand = (BASE_DIR / cand).resolve()
+            if not cand.is_file():
+                self.notify(f"File not found: {raw_path}", severity="error")
+                return
+            max_chars = 16000
+            content = cand.read_text(encoding="utf-8", errors="replace")
+            truncated = False
+            if len(content) > max_chars:
+                content = content[:max_chars] + "\n... [truncated to 16,000 chars for local context]"
+                truncated = True
+            self._staged_files.append((cand.name, content))
+            trunc_note = " (truncated to 16 KB)" if truncated else ""
+            self._append_widget(
+                f"[cyan]Attached file:[/cyan] [bold white]{rich_escape(cand.name)}[/bold white] "
+                f"({len(content):,} chars{trunc_note})",
+                "chat-sys",
+            )
+            if question:
+                if not self.active_model:
+                    self.notify("File staged! Select a model first, then ask your question.", severity="warning")
+                elif self.busy:
+                    self.notify("File staged! Wait for current generation to finish.", severity="warning")
+                else:
+                    self._send_chat_message(question)
+            return
+        if cmd == "/compact":
+            self.query_one("#main-area", ContentSwitcher).current = "chat-view"
+            n = self._manual_compact_context(keep_turns=2)
+            if n > 0:
+                rem = max(0, (len(self.messages) - 1) // 2)
+                self._append_widget(
+                    f"[green]Compacted {n} older turn(s)[/green] into temporary memory "
+                    f"({rem} recent turn(s) kept active in context).",
+                    "chat-sys",
+                )
+            else:
+                self.notify("Context is already compact (≤ 2 active turns).")
+            self._refresh_chrome()
+            return
+        if cmd == "/copy":
+            ai_turns = [e["content"] for e in self.full_history if e["role"] == "assistant" and e["content"].strip()]
+            if not ai_turns:
+                self.notify("No AI response to copy yet.", severity="warning")
+                return
+            last_ai = ai_turns[-1]
+            target_txt = last_ai
+            mode_lbl = "full response"
+            if arg.lower() == "code":
+                blocks = re.findall(r"```(?:[^\n]*)\n(.*?)```", last_ai, flags=re.DOTALL)
+                if not blocks:
+                    self.notify("No fenced code block found in the last AI reply.", severity="warning")
+                    return
+                target_txt = blocks[-1].strip()
+                mode_lbl = "code block"
+            ok, dest_lbl = _copy_to_clipboard(target_txt)
+            if ok:
+                self.notify(f"Copied {mode_lbl} ({len(target_txt)} chars) → {dest_lbl}")
+            else:
+                self.notify(f"Copy failed: {dest_lbl}", severity="error")
+            return
+        if cmd == "/undo":
+            if self.busy:
+                self.notify("Wait for generation to finish (or /stop first).", severity="warning")
+                return
+            if len(self.messages) < 3 or len(self.full_history) < 2:
+                self.notify("No turn to undo.", severity="warning")
+                return
+            self.messages.pop()
+            undone_u = self.messages.pop()["content"]
+            self.full_history.pop()
+            orig_u = self.full_history.pop()["content"]
+            self.total_turns = max(0, self.total_turns - 1)
             self.query_one("#main-area", ContentSwitcher).current = "chat-view"
             self._append_widget(
-                "[bold cyan]Commands:[/bold cyan]\n"
-                "  /models, /switch   Show model & tier table (4GB/8GB/16GB)\n"
-                "  /hf [query]        Fetch trending GGUF models live from Hugging Face\n"
-                "  /bench-models      Open 5-prompt multi-model benchmark suite (→ .txt)\n"
-                "  /config            Open Configuration dropdown menu\n"
-                "  /ctx [size]        Open Context menu or set context window (512-131072)\n"
-                "  /mode [auto|cpu|hybrid|gpu]  Change compute mode\n"
-                "  /web               Open Web Browser UI\n"
-                "  /api               Show Local API endpoints & code examples\n"
-                "  /test-api          Run live GET /, /v1/models & POST /v1/chat/completions test\n"
-                "  /bench             Run benchmark-hardware.ps1 and reload profile\n"
-                "  /mem [fact]        Show or pin a note to temporary session memory\n"
-                "  /mem del <n>       Delete pinned note #n\n"
-                "  /mem clear         Clear pinned notes (keeps history)\n"
-                "  /temp [0.0-2.0]    Show or change sampling temperature\n"
-                "  /stats             Show session statistics\n"
-                "  /save [file]       Export conversation to Markdown\n"
-                "  /clear             Clear chat history & temporary memory\n"
-                "  /exit              Stop llama-server and quit\n"
-                "[dim]Menus: F2 Model │ F3 Compute │ F4 Context │ F5 Config │ F6 Bench │ F7 API │ F8 Mem │ ←/→ Switch │ Esc Close │ ^Q Quit[/dim]",
+                f"[yellow]Undid last turn:[/yellow] {rich_escape(_compact_turn_text(orig_u or undone_u, 80))}",
+                "chat-sys",
+            )
+            self._refresh_chrome()
+            return
+        if cmd in ("/retry", "/regen"):
+            if self.busy:
+                self.notify("Generation in progress (use /stop first).", severity="warning")
+                return
+            if not self.active_port or len(self.messages) < 3 or len(self.full_history) < 2:
+                self.notify("No previous turn to regenerate.", severity="warning")
+                return
+            self.messages.pop()
+            self.messages.pop()
+            self.full_history.pop()
+            last_u = self.full_history.pop()["content"]
+            self.total_turns = max(0, self.total_turns - 1)
+            self.query_one("#main-area", ContentSwitcher).current = "chat-view"
+            self._append_widget("[cyan]Regenerating last response…[/cyan]", "chat-sys")
+            self._send_chat_message(last_u)
+            return
+        if cmd == "/stop":
+            if self.busy:
+                self._cancel_stream.set()
+                self.notify("Stopping generation…")
+            else:
+                self.notify("Nothing is currently generating.")
+            return
+        if cmd in ("/find", "/search"):
+            self.query_one("#main-area", ContentSwitcher).current = "chat-view"
+            if not arg:
+                self.notify("Usage: /find <keyword>", severity="warning")
+                return
+            q_low = arg.lower()
+            hits: list[str] = []
+            for idx, entry in enumerate(self.full_history, start=1):
+                if q_low in entry["content"].lower():
+                    who = "You" if entry["role"] == "user" else "AI"
+                    hits.append(f"  [{idx:>2}] [bold]{who}:[/bold] {rich_escape(_compact_turn_text(entry['content'], 90))}")
+            if not hits:
+                self._append_widget(f"[dim]No matches in transcript for '{rich_escape(arg)}'.[/dim]", "chat-sys")
+            else:
+                self._append_widget(
+                    f"[bold cyan]Transcript Search ({len(hits)} match(es) for '{rich_escape(arg)}')[/bold cyan]\n"
+                    + "\n".join(hits[:15]),
+                    "chat-box",
+                )
+            return
+        if cmd == "/status":
+            self.query_one("#main-area", ContentSwitcher).current = "chat-view"
+            mdl = self.active_model["file"] if self.active_model else "none (select with F2 or /models)"
+            plan = self.active_plan.label if self.active_plan else self.resolve_compute_plan().label
+            url_txt = self.active_url or "stopped"
+            pct = (self.last_ctx / self.ctx_size * 100.0) if self.ctx_size > 0 else 0.0
+            staged_txt = f" │ Staged files: {len(self._staged_files)}" if self._staged_files else ""
+            self._append_widget(
+                f"[bold cyan]local-llm v{APP_VERSION} — Live Status[/bold cyan]\n"
+                f"  Model:   [white]{rich_escape(mdl)}[/white]\n"
+                f"  Compute: [yellow]{rich_escape(plan)}[/yellow] ({self.threads_gen} gen / {self.threads_batch} batch threads)\n"
+                f"  Server:  [green]{rich_escape(url_txt)}[/green]  │  Interface: {self.interface_mode}\n"
+                f"  Theme:   {THEMES[self.theme_name]['label']} ({self.theme_name})  │  Preset: {self.active_preset} (T={self.temperature:.2f})\n"
+                f"  Context: {self.last_ctx}/{self.ctx_size} ({pct:.1f}%)  │  Memory notes: {len(self.pinned_notes)}{staged_txt}",
                 "chat-box",
             )
+            return
+        if cmd == "/doctor":
+            self.query_one("#main-area", ContentSwitcher).current = "chat-view"
+            compat_n = sum(1 for m in self.models if mb.check_model_compatibility(m, self.hw, self.gpu_vram_gb)[0])
+            inst_n = sum(1 for m in self.models if m["exists"])
+            prof_txt = (
+                f"OK ({self.hw_profile.get('recommended_mode', '?').upper()} @ {self.hw_profile.get('recommended_gen_tps', '?')} t/s)"
+                if self.hw_profile
+                else "not benchmarked yet (run /bench)"
+            )
+            srv_txt = f"RUNNING on {self.active_url}" if (self.proc and self.proc.poll() is None and self.active_url) else "idle (no model loaded)"
+            self._append_widget(
+                f"[bold cyan]local-llm v{APP_VERSION} — Environment Doctor[/bold cyan]\n"
+                f"  OS / Python : {platform.system()} {platform.release()} ({platform.machine()}) │ Python {platform.python_version()}\n"
+                f"  Workspace   : {rich_escape(str(BASE_DIR))}\n"
+                f"  CPU         : {rich_escape(self.hw['cpu_name'])} ({self.hw['physical_cores']}C/{self.hw['logical_threads']}T → {self.threads_gen}/{self.threads_batch})\n"
+                f"  Memory      : {self.hw['free_ram_gb']:.1f} GB free / {self.hw['total_ram_gb']:.1f} GB total\n"
+                f"  GPU         : {rich_escape(self.hw['gpu_name'])} ({self.hw['gpu_type']}, VRAM={self.gpu_vram_gb:.1f} GB)\n"
+                f"  Runtimes    : {rich_escape(self.runtimes['runtimes_txt'])}\n"
+                f"  HW Profile  : {rich_escape(prof_txt)}\n"
+                f"  Catalog     : {inst_n} installed / {compat_n} compatible / {len(self.models)} total models\n"
+                f"  Server      : {rich_escape(srv_txt)} │ Theme: {self.theme_name}",
+                "chat-box",
+            )
+            return
+        if cmd in ("/help", "/?"):
+            self.query_one("#main-area", ContentSwitcher).current = "chat-view"
+            cats: dict[str, list[str]] = {}
+            for entry in SLASH_COMMANDS:
+                cats.setdefault(entry["cat"], []).append(f"  [white]{rich_escape(entry['usage']):<30}[/white] {rich_escape(entry['desc'])}")
+            sections = [f"[bold cyan]local-llm v{APP_VERSION} — Slash Commands[/bold cyan] [dim](type / in prompt for live autocomplete)[/dim]"]
+            for cname, clines in cats.items():
+                sections.append(f"\n[bold yellow]{rich_escape(cname)}[/bold yellow]\n" + "\n".join(clines))
+            sections.append(
+                "\n[dim]Top Menus: F2 Model │ F3 Compute │ F4 Context │ F5 Config │ F9 Theme │ F6 Bench │ F7 API │ F8 Mem │ Tab Auto-fill │ Esc Close/Stop │ ^Q Quit[/dim]"
+            )
+            self._append_widget("\n".join(sections), "chat-box")
             return
         if cmd == "/mode":
             if arg.lower() in ("auto", "cpu", "hybrid", "gpu"):
@@ -2319,10 +3248,10 @@ class LocalLLMTui(App[None]):
         if cmd == "/bench":
             self.action_run_benchmark()
             return
-        if cmd == "/clear":
+        if cmd in ("/clear", "/new"):
             self.action_clear_chat()
             return
-        if cmd == "/mem":
+        if cmd in ("/mem", "/memory"):
             if not arg:
                 self.action_show_mem()
             elif arg.lower() == "clear":
@@ -2382,7 +3311,7 @@ class LocalLLMTui(App[None]):
                 "chat-box",
             )
             return
-        if cmd == "/save":
+        if cmd in ("/save", "/export"):
             if not self.full_history:
                 self.notify("Nothing to save yet.", severity="warning")
                 return
@@ -2570,6 +3499,7 @@ class LocalLLMTui(App[None]):
         self.full_history.clear()
         self.pinned_notes.clear()
         self.older_summary.clear()
+        self._staged_files.clear()
         self.messages = [{"role": "system", "content": self._build_sys_msg()}] if self.active_model else []
         self.last_prompt_tokens = 0
         self.last_cache_n = 0
@@ -2588,16 +3518,19 @@ class LocalLLMTui(App[None]):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Responsive TUI for local-llm")
+    parser = argparse.ArgumentParser(description=f"Responsive TUI for local-llm v{APP_VERSION}")
+    parser.add_argument("--version", "-v", action="version", version=f"local-llm v{APP_VERSION}")
     parser.add_argument("--server", "--api", "--web", action="store_true", help="Start in Web/Local API server mode")
     parser.add_argument("--bench", "-b", action="store_true", help="Run hardware benchmark before opening TUI")
     parser.add_argument("--model", "-m", default=None, help="Auto-launch a model by number or name")
+    parser.add_argument("--theme", default=None, help=f"Initial color theme ({', '.join(THEMES)})")
     args, _unknown = parser.parse_known_args()
 
     app = LocalLLMTui(
         initial_interface="server" if args.server else "terminal",
         auto_model=args.model,
         run_bench_first=args.bench,
+        initial_theme=args.theme,
     )
     app.run()
     return 0

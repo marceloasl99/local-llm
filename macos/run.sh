@@ -28,9 +28,12 @@ Options:
                      Start in dedicated Web Browser UI / Local API server mode
   --bench, -b        Run macOS hardware benchmark (Metal vs CPU vs Hybrid)
   --model <file>     Pre-select a .gguf model file
+  --theme <name>     Initial TUI theme (github-dark, claude, antigravity, opencode, dracula, tokyo-night, catppuccin, matrix)
+  --version, -v      Show local-llm version and exit
   -h, --help         Show this help message
 
 Environment variables:
+  LLM_THEME          Default TUI color theme
   LLM_MODE           auto | cpu | hybrid | gpu (default: auto)
   LLM_CTX            Context window size (default: 2048)
   LLM_PORT           Preferred port (default: 18080)
@@ -64,6 +67,14 @@ while [[ $# -gt 0 ]]; do
       MODEL_ARG="${2:-}"
       TUI_ARGS+=("--model" "$MODEL_ARG")
       shift 2
+      ;;
+    --theme)
+      TUI_ARGS+=("--theme" "${2:-}")
+      shift 2
+      ;;
+    --version|-v)
+      echo "local-llm v1.1.0"
+      exit 0
       ;;
     -h|--help)
       usage
@@ -532,7 +543,7 @@ while True:
                 break
             continue
 
-    print("\n=== local-llm (macOS Classic Launcher) ===")
+    print("\n=== local-llm v1.1.0 (macOS Classic Launcher) ===")
     print(f"CPU: {hw['cpu']} ({hw['phys']} phys / {hw['log']} log | {hw['arch']}) | RAM: {hw['ram_gb']:.1f} GB")
     print(f"Runtime: {exe if exe else 'NOT FOUND (press [R] to install)'} | Backend: {backend} | Mode: {compute_mode.upper()} | UI: {interface_mode.upper()}")
     if prof:

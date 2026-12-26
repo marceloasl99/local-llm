@@ -57,7 +57,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-echo "=== local-llm Linux Auto-Installer ==="
+echo "=== local-llm v1.1.0 Linux Auto-Installer ==="
 
 # 1. Verify base prerequisites
 MISSING=()

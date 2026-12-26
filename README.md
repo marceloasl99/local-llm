@@ -1,7 +1,7 @@
 # local-llm
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?logo=linux&logoColor=white)](#installation--usage-by-operating-system)
-[![Release](https://img.shields.io/badge/Download-v1.0.0%20ZIP%20Bundles-2ea44f?logo=github&logoColor=white)](https://github.com/marceloasl99/local-llm/releases/latest)
+[![Release](https://img.shields.io/badge/Download-v1.1.0%20ZIP%20Bundles-2ea44f?logo=github&logoColor=white)](https://github.com/marceloasl99/local-llm/releases/latest)
 [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)](#requirements)
 [![Backend](https://img.shields.io/badge/Backend-llama.cpp%20%7C%20Vulkan%20%7C%20CPU-orange)](#gpu-acceleration-vulkan--cuda)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -47,12 +47,12 @@ python build-releases.py
 ### Publish them to GitHub Releases *(optional)*
 ```bash
 gh auth login
-gh release create v1.0.0 \
+gh release create v1.1.0 \
   dist/local-llm-windows-x64.zip \
   dist/local-llm-linux-ubuntu2404-x64.zip \
   dist/local-llm-macos-arm64.zip \
   dist/SHA256SUMS.txt \
-  --title "v1.0.0 — Windows, Ubuntu 24.04 & macOS bundles" \
+  --title "v1.1.0 — Themes, Slash Autocomplete & CLI Upgrades" \
   --notes "Self-contained packages with prebuilt llama.cpp runtimes."
 ```
 
@@ -69,7 +69,10 @@ gh release create v1.0.0 \
 - **One-Click Runtime & Model Installers**:
   - `download-runtime.ps1` fetches the latest Windows `llama.cpp` **Vulkan GPU** and/or **CPU** builds directly from GitHub Releases.
   - `download-models.ps1` downloads curated `Q4_K_M` models from Hugging Face with resumable `curl.exe` transfers.
-- **Interactive Top-Bar Configuration Dropdowns (`tui.py`, default when `textual` is installed)**: Full mouse & keyboard dropdown menus right in the fixed 2-line top header (**`▾ Model [F2]`**, **`▾ Compute [F3]`**, **`▾ Context [F4]`**, **`▾ Config [F5]`**, **`▾ Bench [F6]`**, **`▾ API [F7]`**). Change model, CPU/Hybrid/GPU mode, context window (`1024–16384`), temperature, interface mode, Web UI toggle, and auto-compact threshold without leaving the terminal — seamlessly restarting `llama-server.exe` when needed while preserving pinned notes.
+- **Interactive Top-Bar Configuration Dropdowns (`tui.py` v1.1.0, default when `textual` is installed)**: Full mouse & keyboard dropdown menus right in the fixed 2-line top header (**`▾ Model [F2]`**, **`▾ Compute [F3]`**, **`▾ Context [F4]`**, **`▾ Config [F5]`**, **`▾ Theme [F9]`**, **`▾ Bench [F6]`**, **`▾ API [F7]`**). Change model (with **↑/↓ + Enter** keyboard navigation!), CPU/Hybrid/GPU mode, context window (`1024–16384`), **8 live color themes**, temperature, interface mode, Web UI toggle, and auto-compact threshold without leaving the terminal.
+- **8 Switchable Color Themes (`▾ Theme [F9]` / `/theme`)**: Inspired by modern AI CLIs — **`github-dark`**, **`claude`** *(Terracotta)*, **`antigravity`** *(Deep Space)*, **`opencode`** *(Zinc Emerald)*, **`dracula`**, **`tokyo-night`**, **`catppuccin`**, and **`matrix`** — persisted in `tui_settings.json` and overridable with `--theme` or `LLM_THEME`.
+- **Live Slash-Command Autocomplete Popup (`/` + `↑`/`↓` + `Tab` + `Enter`)**: Typing `/` in the prompt opens a floating autocomplete popup listing every command and matching sub-argument (`/theme`, `/mode`, `/ctx`, `/temp`, `/preset`, `/copy`, `/system`, `/mem`, `/file`).
+- **Power-User CLI Commands (Claude Code / OpenCode / Antigravity style)**: `/preset` *(coder, writer, concise, analyst, tutor)*, `/system` *(live override/reset)*, `/file` *(attach local code/text files to context)*, `/compact` *(manual context compaction)*, `/copy [all|code]` *(OS clipboard + OSC-52 SSH fallback)*, `/undo`, `/retry`, `/stop` *(or `Esc`)*, `/find`, `/status`, `/doctor`, and `/version`.
 - **Hardware-Tiered Hugging Face Catalog (`models_catalog.json` — `4GB / 8GB / 16GB`)**: Automatically detects your PC's RAM and GPU VRAM and **disables incompatible models** (e.g., `7B–14B` models appear disabled on an 8 GB laptop, and automatically unlock on a 12–24 GB+ PC or 8–16 GB GPU). Search trending GGUF models live from Hugging Face via `/hf [query]`.
 - **5-Prompt Multi-Model Benchmark Suite (`model_benchmark.py` / `▾ Bench [F6]`)**: Pick any number of compatible models, auto-download missing ones, run **5 specialized evaluation prompts** (**Programação**, **Redação em texto corrido**, **Raciocínio & Matemática**, **Extração Estruturada/JSON**, **Explicação Técnica**), and export ONE organized **ChatGPT-ready `.txt` report** (`benchmark_report_*.txt`) with speed, TTFT, tokens, verbatim responses, and a ready-to-paste grading prompt!
 - **Built-in Web Browser UI & OpenAI-Compatible Local API**: Always prints clickable URLs (`http://127.0.0.1:18080` for Llama Chat in your browser and `/v1/chat/completions` for local apps/scripts). Open the browser anytime with `/web` (or `[O]` in server mode) and test the API live with `[T]`.
@@ -460,20 +463,24 @@ Missing compatible models are downloaded automatically unless `--no-download` is
 
 ## Menu Shortcuts & In-Chat Commands
 
-### Responsive TUI Keybindings & Dropdown Menus (`tui.py`)
+### Responsive TUI Keybindings & Dropdown Menus (`tui.py` v1.1.0)
 | Key | Action |
 | :---: | --- |
+| `↑` / `↓` + `Enter` | Move through the model table (or slash-command popup) and launch/run |
+| `/` | Open live **slash-command autocomplete popup** (with sub-argument completion) |
+| `Tab` | Auto-fill highlighted slash command (or cycle widget focus) |
 | `F2` | Open **Model** dropdown (`4GB / 8GB / 16GB` tiers, hardware gating, HF trending search) |
 | `F3` | Open **Compute** dropdown (`Auto`, `CPU`, `Hybrid`, `GPU Full`, Benchmark) |
 | `F4` | Open **Context** dropdown (`1024`, `2048`, `4096`, `8192`, `16384` tokens — live restart) |
-| `F5` | Open **Config** dropdown (Temperature, Interface, Web UI toggle, Auto-Compact, `/mem`, `/clear`, `/save`) |
+| `F5` | Open **Config** dropdown (Temperature, Theme, Preset, Interface, Web UI, Compact, Doctor, Mem, Clear, Save) |
 | `F6` | Open **Bench** dropdown (**5-Prompt Model Benchmark → `.txt`** & Hardware Benchmark) |
 | `F7` | Open **API** dropdown (Open Browser, Test API, Examples, Stats) |
 | `F8` | Show **Temporary Session Memory** (`/mem`) |
+| `F9` | Open **Theme** dropdown (`github-dark`, `claude`, `antigravity`, `opencode`, `dracula`, `tokyo-night`, `catppuccin`, `matrix`) |
 | `←` / `→` | Switch between top dropdown menus while open |
-| `Esc` | Close active dropdown and return focus to prompt |
+| `Esc` | Close active dropdown/popup, or stop active streaming generation |
 | `Ctrl+L` | Clear chat history & temporary memory |
-| `Ctrl+Q` | Stop `llama-server.exe` and quit |
+| `Ctrl+Q` | Stop `llama-server` and quit |
 
 ### Classic Launcher Menu Shortcuts (`.\run.bat --classic`)
 | Key | Action |
@@ -490,26 +497,39 @@ Missing compatible models are downloaded automatically unless `--no-download` is
 | `R` | Launch `download-runtime.ps1` to install/update CPU or Vulkan GPU runtimes |
 | `0` | Exit |
 
-### In-Chat Commands
+### In-Chat Commands *(type `/` in the TUI for live autocomplete)*
 | Command | Action |
 | --- | --- |
-| `/help` | Show the list of in-chat commands |
+| `/help` *(alias: `/?`)* | Show categorized command guide & shortcuts |
+| `/theme [name]` *(alias: `/themes`)* | Open **Theme** dropdown or switch among 8 persistent UI themes *(TUI)* |
+| `/models` *(aliases: `/switch`, `/model`)* | Stop/switch and show the model & hardware-tier selector (`4GB/8GB/16GB`) |
 | `/hf [query]` | Search trending GGUF models live from Hugging Face *(TUI)* |
-| `/bench-models` | Open the 5-prompt multi-model benchmark suite *(TUI)* |
-| `/config` | Open the **Config** dropdown menu *(TUI)* |
-| `/ctx [size]` | Open **Context** dropdown or set context window (`512–131072`) with live restart *(TUI)* |
-| `/web` | Open the Web Browser UI (`http://127.0.0.1:<port>`) in your default browser |
-| `/api` | Display Local OpenAI-compatible API URLs and code examples |
-| `/mem` | Show pinned notes (numbered), compacted turns, and active window |
-| `/mem <fact>` | Pin a fact to temporary session memory |
-| `/mem del <n>` | Remove pinned note `#n` |
-| `/mem clear` | Clear pinned notes while keeping conversation history |
+| `/mode [auto\|cpu\|hybrid\|gpu]` | Switch compute backend (`CPU / Hybrid / GPU`) |
+| `/ctx [size]` *(alias: `/context`)* | Open **Context** dropdown or set context window (`512–131072`) with live restart *(TUI)* |
 | `/temp [0.0-2.0]` | Show or update sampling temperature live |
+| `/preset [name]` *(alias: `/persona`)* | Switch persona & temperature (`default`, `coder`, `writer`, `concise`, `analyst`, `tutor`) *(TUI)* |
+| `/system [text\|reset]` *(alias: `/sys`)* | View, override, or reset the active system prompt *(TUI)* |
+| `/file [path] [question]` *(alias: `/attach`)* | Attach a local text/code file to context (max 16 KB) or list workspace files *(TUI)* |
+| `/compact` | Manually compact older turns into temporary memory to free context tokens *(TUI)* |
+| `/mem [fact\|del N\|clear]` *(alias: `/memory`)* | Show, pin, delete, or clear temporary session memory notes |
+| `/copy [all\|code]` | Copy last AI reply or last fenced code block to clipboard *(+ OSC-52 SSH fallback)* *(TUI)* |
+| `/undo` | Remove the last user + AI turn from conversation *(TUI)* |
+| `/retry` *(alias: `/regen`)* | Regenerate the last AI response *(TUI)* |
+| `/stop` | Cancel in-flight streaming generation *(also `Esc`)* *(TUI)* |
+| `/find <text>` *(alias: `/search`)* | Search current conversation transcript *(TUI)* |
+| `/save [filename]` *(alias: `/export`)* | Export conversation to Markdown (default: `chat_YYYY-MM-DD_HHmmss.md`) |
+| `/clear` *(alias: `/new`)* | Clear chat history, staged files, pinned notes, and compacted summary |
+| `/status` | Live status card (model, backend, URL, theme, preset, context, memory) *(TUI)* |
+| `/doctor` | Full environment, CPU/RAM/GPU, runtime, profile & catalog diagnostics *(TUI)* |
 | `/stats` | Show model, mode, context %, token totals, and average speed |
-| `/save [filename]` | Export conversation to Markdown (default: `chat_YYYY-MM-DD_HHmmss.md`) |
-| `/switch` | Stop current server and return to the model selector |
-| `/clear` | Clear chat history, pinned notes, and compacted summary |
-| `/exit` | Stop `llama-server.exe`, remove temp files, and exit *(aliases: `/quit`, `/sair`)* |
+| `/bench-models` | Open the 5-prompt multi-model benchmark suite *(TUI)* |
+| `/bench` | Run hardware benchmark and reload `hardware_profile.json` |
+| `/web` *(aliases: `/browser`, `/open`)* | Open the Web Browser UI (`http://127.0.0.1:<port>`) |
+| `/api` | Display Local OpenAI-compatible API URLs and code examples |
+| `/test-api` | Run live `GET /`, `/v1/models`, and `POST /v1/chat/completions` check |
+| `/config` | Open the **Config** dropdown menu *(TUI)* |
+| `/version` *(alias: `/ver`)* | Display `local-llm v1.1.0` & runtime details |
+| `/exit` *(aliases: `/quit`, `/sair`)* | Stop `llama-server`, remove temp files, and exit |
 
 ---
 
@@ -536,6 +556,7 @@ Missing compatible models are downloaded automatically unless `--no-download` is
 | `LLM_CTX` | `2048` | Context window size in tokens (`512–131072`) |
 | `LLM_PORT` | `18080` | Preferred local port (`1024–65535`; auto-increments if busy unless explicitly set) |
 | `LLM_TEMP` | `0.6` | Initial sampling temperature (`0.0–2.0`) |
+| `LLM_THEME` | `github-dark` | Default TUI theme (`github-dark`, `claude`, `antigravity`, `opencode`, `dracula`, `tokyo-night`, `catppuccin`, `matrix`) |
 | `LLM_VERBOSE` | `0` | Set to `1` to stream raw `llama-server.exe` startup logs |
 
 ---

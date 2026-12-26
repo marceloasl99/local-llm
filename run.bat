@@ -786,7 +786,7 @@ while (-not $exitApp) {
 
         try { Clear-Host } catch {}
         Write-Host $sep -ForegroundColor Cyan
-        Write-Host "                          LOCAL LLAMA-SERVER  |  MODEL LAUNCHER" -ForegroundColor Cyan
+        Write-Host "                     LOCAL LLAMA-SERVER v1.1.0  |  MODEL LAUNCHER" -ForegroundColor Cyan
         Write-Host ("       CPU: {0} cores / {1} threads (auto: {2} gen / {3} batch)  |  Ctx: {4}{5}" -f $physicalCores, $maxThreads, $threadsGen, $threadsBatch, $ctxSize, $ramInfoTxt) -ForegroundColor DarkCyan
         Write-Host ("       GPU: {0}  |  Runtimes: {1}" -f $gpuHdr, $runtimesTxt) -ForegroundColor DarkCyan
         Write-Host ("       Active: {0} ({1})  |  Models: {2}/{3} installed" -f $plan.Label, $modeBadge, $installedCount, $modelos.Count) -ForegroundColor DarkCyan

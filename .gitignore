@@ -12,6 +12,7 @@ runtime-metal/
 
 # Local hardware profile, benchmark reports, release bundles & personal overrides
 hardware_profile.json
+tui_settings.json
 benchmark_report_*.txt
 system_prompt.md
 chat_*.md
