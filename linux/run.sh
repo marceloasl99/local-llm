@@ -5,7 +5,11 @@ set -euo pipefail
 # Uses linux/.venv automatically when present (PEP 668 safe).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+if [[ -f "$SCRIPT_DIR/tui.py" ]]; then
+  ROOT_DIR="$SCRIPT_DIR"
+else
+  ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+fi
 
 USE_CLASSIC=0
 SERVER_MODE=0

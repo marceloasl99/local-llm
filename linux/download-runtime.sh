@@ -74,17 +74,24 @@ if [[ "$MODE" == "auto" ]]; then
 fi
 
 API_URL="https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
-echo "=== Querying latest ggml-org/llama.cpp Linux ($ARCH_TAG) release ==="
-API_JSON="$(curl -fsSL -H "User-Agent: local-llm-linux" -H "Accept: application/vnd.github+json" "$API_URL")"
+API_JSON=""
+
+ensure_api_json() {
+  if [[ -z "$API_JSON" ]]; then
+    echo "=== Querying latest ggml-org/llama.cpp Linux ($ARCH_TAG) release ==="
+    API_JSON="$(curl -fsSL -H "User-Agent: local-llm-linux" -H "Accept: application/vnd.github+json" "$API_URL")"
+  fi
+}
 
 find_asset() {
   local regex="$1"
+  ensure_api_json
   printf '%s' "$API_JSON" | python3 - "$regex" <<'PYEOF'
 import json, re, sys
 pat = re.compile(sys.argv[1])
 releases = json.load(sys.stdin)
 for rel in releases:
-    if rel.get("draft") or rel.get("prerelease"):
+    if rel.get("draft"):
         continue
     for asset in rel.get("assets") or []:
         name = asset.get("name", "")

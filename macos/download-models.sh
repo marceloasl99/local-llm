@@ -4,7 +4,11 @@ set -euo pipefail
 # download-models.sh — Hardware-tiered Hugging Face GGUF downloader for macOS.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+if [[ -f "$SCRIPT_DIR/models_catalog.json" ]]; then
+  ROOT_DIR="$SCRIPT_DIR"
+else
+  ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+fi
 
 if [[ -f "$SCRIPT_DIR/models_catalog.json" ]]; then
   CATALOG_FILE="$SCRIPT_DIR/models_catalog.json"

@@ -89,7 +89,7 @@ import json, re, sys
 releases = json.load(sys.stdin)
 pat = re.compile(r"^llama-b\d+-bin-macos-arm64\.tar\.gz$")
 for rel in releases:
-    if rel.get("draft") or rel.get("prerelease"):
+    if rel.get("draft"):
         continue
     for asset in rel.get("assets") or []:
         name = asset.get("name", "")

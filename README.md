@@ -1,6 +1,6 @@
 # local-llm
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?logo=linux&logoColor=white)](#requirements)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?logo=linux&logoColor=white)](#installation--usage-by-operating-system)
 [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)](#requirements)
 [![Backend](https://img.shields.io/badge/Backend-llama.cpp%20%7C%20Vulkan%20%7C%20CPU-orange)](#gpu-acceleration-vulkan--cuda)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -10,17 +10,52 @@ A lightweight Windows terminal launcher for running local `.gguf` language model
 ![local-llm Responsive Fixed-Frame TUI](docs/screenshots/tui-chat.png)
 
 <p align="center">
+  <a href="#ready-to-run-zip-packages">ZIP Packages</a> •
   <a href="#key-features">Features</a> •
   <a href="#screenshots">Screenshots</a> •
   <a href="#web-browser-ui--local-api">Browser &amp; Local API</a> •
-  <a href="#quick-start">Quick Start</a> •
-  <a href="#macos-support-macos">macOS</a> •
-  <a href="#linux-support-linux">Linux</a> •
+  <a href="#installation--usage-by-operating-system">Install (Win / Ubuntu / macOS)</a> •
   <a href="#hardware-benchmark-cpu-vs-hybrid-vs-integrated-gpu">Benchmark</a> •
   <a href="#model-catalog">Models</a> •
   <a href="#configuration">Configuration</a> •
   <a href="#architecture">Architecture</a>
 </p>
+
+---
+
+## Ready-to-Run `.zip` Packages
+
+Each `.zip` package contains **everything needed to run** (launcher scripts, `tui.py`, `model_benchmark.py`, `models_catalog.json`, `requirements.txt`, `memoria.md`, `LICENSE`, and prebuilt `llama.cpp` runtimes). Only the `.gguf` model weights are downloaded on demand based on your hardware tier (`4GB / 8GB / 16GB`).
+
+| Operating System | Package File | Included Runtime(s) |
+| --- | --- | --- |
+| **Windows 10 / 11 (`x64`)** | `local-llm-windows-x64.zip` | `runtime-cpu/` + `runtime-vulkan/` (`llama-server.exe`) |
+| **Linux — Ubuntu 24.04 LTS (`x86_64`, CLI)** | `local-llm-linux-ubuntu2404-x64.zip` | `runtime-cpu/` + `runtime-vulkan/` (`llama-server`, POSIX `+x` + symlinks preserved) |
+| **macOS — Apple Silicon (`arm64`, M1–M4)** | `local-llm-macos-arm64.zip` | `runtime-metal/` (`llama-server` with Metal GPU `MTL0`) |
+
+### Build the 3 `.zip` packages yourself
+```bash
+python build-releases.py
+# Output: dist/local-llm-windows-x64.zip
+#         dist/local-llm-linux-ubuntu2404-x64.zip
+#         dist/local-llm-macos-arm64.zip
+#         dist/SHA256SUMS.txt
+```
+
+### Publish them to GitHub Releases *(optional)*
+```bash
+gh auth login
+gh release create v1.0.0 \
+  dist/local-llm-windows-x64.zip \
+  dist/local-llm-linux-ubuntu2404-x64.zip \
+  dist/local-llm-macos-arm64.zip \
+  dist/SHA256SUMS.txt \
+  --title "v1.0.0 — Windows, Ubuntu 24.04 & macOS bundles" \
+  --notes "Self-contained packages with prebuilt llama.cpp runtimes."
+```
+
+> [!NOTE]
+> Large `.zip` bundles stay inside `dist/` (ignored by git) to keep repository clones fast. Intel Macs (`x86_64`) should use the `git clone` instructions + Homebrew (`./download-runtime.sh --brew`).
 
 ---
 
@@ -158,55 +193,166 @@ console.log(data.choices[0].message.content);
 
 ---
 
-## Quick Start
+## Installation & Usage by Operating System
 
-### Requirements
+Choose your OS below — each section covers **both** the standalone `.zip` package and `git clone`, followed by daily CLI usage.
 
-- **Windows 10 / 11** with **PowerShell 5.1+** and built-in **`curl.exe`**
-- **Python 3.10+ & `textual`** *(optional — enables the responsive fixed-header/footer TUI via `pip install -r requirements.txt`; without it, `run.bat` automatically uses the zero-dependency PowerShell UI)*
-- Vulkan-capable GPU driver *(optional; pre-installed on most modern Intel, AMD, and NVIDIA laptops)*
+### 1. Windows 10 / 11 (`x64`)
 
-### Setup
+**Requirements:** Windows 10/11, PowerShell 5.1+, built-in `curl.exe`, and Python 3.10+ *(optional, enables the fixed-frame TUI)*.
 
-1. **Clone the repository**
+#### Option A — Standalone `.zip` (`local-llm-windows-x64.zip`)
+1. Extract `local-llm-windows-x64.zip` (e.g., to `C:\local-llm\`).
+2. Open PowerShell inside the extracted folder:
    ```powershell
-   git clone https://github.com/marceloasl99/local-llm.git
-   cd local-llm
+   cd C:\local-llm\local-llm-windows-x64
+   pip install -r requirements.txt      # Optional: enables responsive TUI
+   .\download-models.ps1                # Pick a model (or -Censored / -Uncensored)
+   .\benchmark-hardware.ps1             # Auto-detects best mode (CPU/Hybrid/Vulkan)
+   .\run.bat                            # Launch!
    ```
 
-2. **Install the optional TUI (recommended)**
-   ```powershell
-   pip install -r requirements.txt
-   ```
+#### Option B — Via `git clone`
+```powershell
+git clone https://github.com/marceloasl99/local-llm.git
+cd local-llm
+pip install -r requirements.txt        # Optional: enables responsive TUI
+.\download-runtime.ps1 -Both           # Installs runtime-cpu\ + runtime-vulkan\
+.\download-models.ps1                  # Interactive GGUF model downloader
+.\run.bat --bench                      # Benchmarks hardware and opens launcher
+```
 
-3. **Install `llama.cpp` runtime(s)**
-   ```powershell
-   .\download-runtime.ps1           # Interactive menu (Vulkan, CPU, or Both)
-   .\download-runtime.ps1 -Both     # Recommended for benchmarking CPU vs GPU
-   .\download-runtime.ps1 -Auto     # Installs CPU + Vulkan if vulkan-1.dll exists
-   ```
+#### Daily usage on Windows
+```powershell
+.\run.bat                # Responsive TUI (F2–F7 dropdown menus)
+.\run.bat --classic      # Zero-dependency PowerShell fallback
+.\run.bat --server       # Dedicated Web Browser UI + Local API (http://127.0.0.1:18080)
+python model_benchmark.py --models qwen.gguf,Llama-3.2-1B-Instruct-Q4_K_M.gguf
+```
 
-3. **Download models**
-   ```powershell
-   .\download-models.ps1            # Interactive menu
-   .\download-models.ps1 -Censored  # All 4 standard models
-   .\download-models.ps1 -Uncensored # All 4 uncensored models
-   .\download-models.ps1 -All       # All 8 curated models
-   ```
+---
 
-4. **Evaluate your hardware (auto-detect best mode)**
-   ```powershell
-   .\run.bat --bench              # Benchmark first, then open launcher
-   # or standalone:
-   .\benchmark-hardware.ps1       # Auto budget: 30s on Battery, 60s on AC
-   ```
-   Saves `hardware_profile.json` locally (ignored by git) with the winning mode (`cpu`, `hybrid`, or `gpu`), optimal thread counts, and measured speeds.
+### 2. Linux — Ubuntu 24.04 LTS (`x86_64`, CLI)
 
-5. **Launch instantly**
-   ```powershell
-   .\run.bat
-   ```
-   Just pick a model number — CPU cores and the best compute mode are applied automatically!
+All commands below were written specifically for a clean **Ubuntu 24.04 LTS** terminal (desktop or headless SSH/VPS), including PEP 668 isolation via `.venv`.
+
+#### Step 0 — Install Ubuntu 24.04 prerequisites
+```bash
+sudo apt-get update && sudo apt-get install -y \
+  git curl tar unzip python3 python3-venv python3-pip
+```
+
+*(Optional — enable Vulkan GPU acceleration for AMD / Intel / NVIDIA GPUs:)*
+```bash
+sudo apt-get install -y libvulkan1 mesa-vulkan-drivers vulkan-tools
+```
+
+#### Option A — Standalone `.zip` (`local-llm-linux-ubuntu2404-x64.zip`)
+```bash
+unzip local-llm-linux-ubuntu2404-x64.zip
+cd local-llm-linux-ubuntu2404-x64
+chmod +x *.sh                          # Safety check (permissions are already preserved)
+./install.sh                           # Creates .venv + TUI, keeps bundled runtimes, downloads starter model, benchmarks & creates ~/.local/bin/local-llm
+```
+*(Or fully unattended without prompts:)*
+```bash
+./install.sh --yes
+```
+
+> [!TIP]
+> Because `runtime-cpu/` and `runtime-vulkan/` are already bundled inside the `.zip`, `./install.sh` skips downloading runtimes from GitHub automatically.
+
+#### Option B — One-command `.git` auto-install
+```bash
+git clone https://github.com/marceloasl99/local-llm.git && cd local-llm/linux && ./install.sh
+```
+*(Unattended mode:)*
+```bash
+git clone https://github.com/marceloasl99/local-llm.git && cd local-llm/linux && ./install.sh --yes
+```
+*(NVIDIA GPU with CUDA:)*
+```bash
+git clone https://github.com/marceloasl99/local-llm.git && cd local-llm/linux && ./install.sh --cuda --yes
+```
+
+#### Daily usage on Ubuntu 24.04 (CLI)
+```bash
+# If ~/.local/bin is not yet in PATH:
+export PATH="$HOME/.local/bin:$PATH"
+
+local-llm                              # Launch Textual TUI (uses linux/.venv automatically)
+local-llm --classic                    # Classic interactive terminal menu
+local-llm --bench                      # Re-run CPU vs Hybrid vs GPU benchmark
+./download-models.sh                   # Download more models (4GB / 8GB / 16GB tiers)
+./run.sh --server                      # Dedicated Web UI + OpenAI API server
+```
+
+#### Headless VPS / SSH remote access on Ubuntu 24.04
+```bash
+# Bind to localhost and forward via SSH from your laptop (most secure):
+local-llm --server
+# On your laptop:
+ssh -L 18080:127.0.0.1:18080 user@your-ubuntu-server
+# Then open http://127.0.0.1:18080 in your local browser!
+
+# Or expose on LAN with an API key:
+LLM_HOST=0.0.0.0 LLM_PORT=18080 LLM_API_KEY="my-secret" local-llm --server
+
+# Quick API sanity check:
+curl http://127.0.0.1:18080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"local","messages":[{"role":"user","content":"Hello from Ubuntu 24.04!"}]}'
+```
+
+#### 5-prompt model benchmark on Ubuntu 24.04
+```bash
+LOCAL_LLM_DIR="$(pwd)" .venv/bin/python model_benchmark.py \
+  --models "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf,Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+```
+
+*(If running from a git clone instead of the `.zip`, use `../model_benchmark.py`.)*
+
+---
+
+### 3. macOS (Apple Silicon M1–M4 & Intel)
+
+**Requirements:** macOS 13+ with built-in `curl` and `python3` (Xcode Command Line Tools or Homebrew Python).
+
+#### Option A — Standalone `.zip` (Apple Silicon M1–M4: `local-llm-macos-arm64.zip`)
+```bash
+unzip local-llm-macos-arm64.zip
+cd local-llm-macos-arm64
+chmod +x *.sh
+xattr -dr com.apple.quarantine runtime-metal 2>/dev/null || true   # Clears Gatekeeper block
+python3 -m pip install -r requirements.txt                         # Optional: enables TUI
+./download-models.sh                                               # Filtered by Unified Memory
+./benchmark-hardware.sh                                            # Metal GPU vs CPU vs Hybrid
+./run.sh                                                           # Launch!
+```
+
+#### Option B — Via `git clone` (Apple Silicon & Intel Mac)
+```bash
+git clone https://github.com/marceloasl99/local-llm.git
+cd local-llm/macos
+chmod +x *.sh
+./download-runtime.sh                  # Apple Silicon: Metal tarball | Intel Mac: use --brew
+python3 -m pip install -r ../requirements.txt                      # Optional: enables TUI
+./download-models.sh
+./benchmark-hardware.sh
+./run.sh
+```
+
+> [!NOTE]
+> On **Intel Macs (`x86_64`)**, official `llama.cpp` GitHub releases do not ship prebuilt binaries — run `./download-runtime.sh --brew` (requires [Homebrew](https://brew.sh)).
+
+#### Daily usage on macOS
+```bash
+./run.sh                 # Responsive TUI (or automatic classic fallback)
+./run.sh --classic       # Classic interactive menu
+./run.sh --server        # Dedicated Web UI + Local API (press [O] to open in Safari/Chrome)
+./run.sh --bench         # Re-run Metal vs CPU vs Hybrid benchmark
+./runtime-metal/llama-server --list-devices   # Confirm MTL0: Apple M... appears
+```
 
 ---
 

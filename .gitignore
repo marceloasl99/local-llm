@@ -10,11 +10,12 @@ runtime-metal/
 *.zip
 *.tar.gz
 
-# Local hardware profile, benchmark reports & personal overrides
+# Local hardware profile, benchmark reports, release bundles & personal overrides
 hardware_profile.json
 benchmark_report_*.txt
 system_prompt.md
 chat_*.md
+dist/
 
 # Python cache & virtual environments
 __pycache__/

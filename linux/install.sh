@@ -79,12 +79,15 @@ if [[ "${#MISSING[@]}" -gt 0 ]]; then
   exit 1
 fi
 
-# 2. Resolve repo directory (reuse current checkout if running inside repo, else clone)
+# 2. Resolve repo directory (standalone zip, current git checkout, or clone)
 SCRIPT_SRC="${BASH_SOURCE[0]:-}"
 LINUX_DIR=""
 if [[ -n "$SCRIPT_SRC" && -f "$SCRIPT_SRC" ]]; then
   CAND_DIR="$(cd "$(dirname "$SCRIPT_SRC")" && pwd)"
-  if [[ -f "$CAND_DIR/download-runtime.sh" && -f "$CAND_DIR/../tui.py" ]]; then
+  if [[ -f "$CAND_DIR/download-runtime.sh" && -f "$CAND_DIR/tui.py" ]]; then
+    LINUX_DIR="$CAND_DIR"
+    REPO_DIR="$CAND_DIR"
+  elif [[ -f "$CAND_DIR/download-runtime.sh" && -f "$CAND_DIR/../tui.py" ]]; then
     LINUX_DIR="$CAND_DIR"
     REPO_DIR="$(cd "$LINUX_DIR/.." && pwd)"
   fi
