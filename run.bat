@@ -2,21 +2,51 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=(Get-Content -LiteralPath '%~f0' -Raw -Encoding UTF8) -split '(?m)^#===PS===\s*$',2; iex $s[1]"
-pause
-exit /b
+set "RC=%errorlevel%"
+if not "%RC%"=="0" (
+    pause
+) else (
+    echo %cmdcmdline% | find /i """%~f0""" >nul && pause
+)
+exit /b %RC%
 #===PS===
 $baseDir         = (Get-Location).Path
-$memoriaPath     = Join-Path $baseDir "memoria.md"
 $outLog          = Join-Path $baseDir "server_out.tmp"
 $errLog          = Join-Path $baseDir "server_err.tmp"
 $memTempPath     = Join-Path $baseDir "memoria_sessao.tmp"
-$port            = if ($env:LLM_PORT) { [int]$env:LLM_PORT } else { 18080 }
-$ctxSize         = if ($env:LLM_CTX) { [int]$env:LLM_CTX } else { 2048 }
 $ctxTrimPct      = 0.80
 $maxTurnosJanela = 6
 $maxNotasResumo  = 8
-$baseUrl         = "http://127.0.0.1:$port"
 $inv             = [Globalization.CultureInfo]::InvariantCulture
+
+function Get-EnvInt {
+    param([string]$Name, [int]$Default, [int]$Min, [int]$Max)
+    $raw = [Environment]::GetEnvironmentVariable($Name)
+    if ([string]::IsNullOrWhiteSpace($raw)) { return $Default }
+    $val = 0
+    if ([int]::TryParse($raw.Trim(), [ref]$val)) {
+        return [Math]::Max($Min, [Math]::Min($Max, $val))
+    }
+    return $Default
+}
+
+function Get-EnvDouble {
+    param([string]$Name, [double]$Default, [double]$Min, [double]$Max)
+    $raw = [Environment]::GetEnvironmentVariable($Name)
+    if ([string]::IsNullOrWhiteSpace($raw)) { return $Default }
+    $norm = $raw.Trim().Replace(",", ".")
+    $val = 0.0
+    if ([double]::TryParse($norm, [Globalization.NumberStyles]::Float, $inv, [ref]$val)) {
+        return [Math]::Max($Min, [Math]::Min($Max, $val))
+    }
+    return $Default
+}
+
+$explicitPort = -not [string]::IsNullOrWhiteSpace($env:LLM_PORT)
+$basePort     = Get-EnvInt -Name "LLM_PORT" -Default 18080 -Min 1024 -Max 65535
+$ctxSize      = Get-EnvInt -Name "LLM_CTX" -Default 2048 -Min 512 -Max 131072
+$defaultTemp  = Get-EnvDouble -Name "LLM_TEMP" -Default 0.6 -Min 0.0 -Max 2.0
+$verboseLogs  = ($env:LLM_VERBOSE -eq "1")
 
 # Pick the best available llama-server binary (prefers GPU builds if present)
 $serverCandidates = @(
@@ -35,7 +65,14 @@ foreach ($cand in $serverCandidates) {
     }
 }
 
-$modelos = @(
+if (-not $serverExe) {
+    Write-Host "llama-server.exe not found in runtime-cpu, runtime-gpu, runtime-vulkan, or runtime-cuda." -ForegroundColor Red
+    exit 1
+}
+
+# Curated model catalog
+$modelos = [System.Collections.Generic.List[hashtable]]::new()
+$curated = @(
     # Standard (censored / aligned)
     @{ File = "lfm3.gguf";                                     Censorship = "censored";   Note = "LFM3 (local)" },
     @{ File = "qwen.gguf";                                     Censorship = "censored";   Note = "Qwen ultra-light (local)" },
@@ -51,13 +88,21 @@ $modelos = @(
     @{ File = "Qwen2.5-1.5B-Instruct-abliterated.Q4_K_M.gguf"; Censorship = "uncensored"; Note = "Qwen 2.5 1.5B abliterated" },
     @{ File = "SmolLM2-1.7B-Instruct-abliterated.Q4_K_M.gguf"; Censorship = "uncensored"; Note = "SmolLM2 1.7B abliterated" }
 )
+foreach ($item in $curated) { $modelos.Add($item) }
 
-if (-not $serverExe) {
-    Write-Host "llama-server.exe not found in runtime-cpu, runtime-gpu, runtime-vulkan, or runtime-cuda." -ForegroundColor Red
-    exit 1
+# Auto-discover any extra .gguf files in the folder
+$knownFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($m in $modelos) { [void]$knownFiles.Add($m.File) }
+$diskModels = Get-ChildItem -LiteralPath $baseDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Sort-Object Name
+foreach ($f in $diskModels) {
+    if (-not $knownFiles.Contains($f.Name)) {
+        $inferred = if ($f.Name -match '(?i)abliterated|uncensored|dolphin|heretic|dark|evil') { "uncensored" } else { "censored" }
+        $modelos.Add(@{ File = $f.Name; Censorship = $inferred; Note = "custom local model" })
+        [void]$knownFiles.Add($f.Name)
+    }
 }
 
-# Detect CPU cores/threads, RAM, and GPU offload support
+# Detect CPU cores/threads, RAM, and GPUs
 $physicalCores = [Math]::Max(1, [Environment]::ProcessorCount)
 $maxThreads    = [Math]::Max(1, [Environment]::ProcessorCount)
 $ramInfoTxt    = ""
@@ -72,29 +117,54 @@ try {
         $totalGB = ($os.TotalVisibleMemorySize / 1MB).ToString("0.0", $inv)
         $ramInfoTxt = " | Free RAM: $freeGB/$totalGB GB"
     }
-    $gpu = Get-CimInstance -ClassName Win32_VideoController -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($gpu -and $gpu.Name) { $gpuName = $gpu.Name.Trim() }
+    $gpus = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name })
+    if ($gpus.Count -gt 0) {
+        $discrete = $gpus | Where-Object { $_.Name -match '(?i)NVIDIA|Radeon\s+RX|Intel.*Arc' } | Select-Object -First 1
+        $chosenGpu = if ($discrete) { $discrete } else { $gpus[0] }
+        $gpuName = $chosenGpu.Name.Trim()
+    }
 } catch {}
 
-# Query llama-server for actual GPU compute devices
+# Query llama-server for real GPU offload compute devices
 $hasGpuBackend = $false
 $gpuDevices    = @()
 try {
     $devOut = & $serverExe --list-devices 2>&1
+    $inDevices = $false
     foreach ($line in $devOut) {
         $s = [string]$line
-        if ($s -match '^\s*\S+:\s+.+' -and $s -notmatch '(?i)available devices|\(none\)') {
-            $gpuDevices += $s.Trim()
+        if ($s -match '(?i)available devices:') {
+            $inDevices = $true
+            continue
+        }
+        if ($inDevices) {
+            if ([string]::IsNullOrWhiteSpace($s)) { continue }
+            if ($s -notmatch '^\s+') { break }
+            if ($s -match '(?i)^\s+(CUDA|ROCm|Vulkan|Metal|SYCL|OpenCL|HIP|RPC|KOMPUTE)\d*:\s+.+' -and $s -notmatch '(?i)\(none\)') {
+                $gpuDevices += $s.Trim()
+            }
         }
     }
     if ($gpuDevices.Count -gt 0) { $hasGpuBackend = $true }
 } catch {}
 
+# Resolve system prompt source: system_prompt.md > memoria.md > built-in default
+$sysPromptPath = Join-Path $baseDir "system_prompt.md"
+$memoriaPath   = Join-Path $baseDir "memoria.md"
+$promptSource  = "built-in default"
+$basePromptTxt = "Respond clearly, objectively, and concisely. Do not output internal reasoning."
+if (Test-Path -LiteralPath $sysPromptPath) {
+    $basePromptTxt = (Get-Content -LiteralPath $sysPromptPath -Raw -Encoding UTF8).Trim()
+    $promptSource  = "system_prompt.md"
+} elseif (Test-Path -LiteralPath $memoriaPath) {
+    $basePromptTxt = (Get-Content -LiteralPath $memoriaPath -Raw -Encoding UTF8).Trim()
+    $promptSource  = "memoria.md"
+}
+
 [Console]::InputEncoding  = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 [Net.ServicePointManager]::Expect100Continue = $false
 
-$rxThink = [regex]::new('(?s)</think>\s*(.+)$', [Text.RegularExpressions.RegexOptions]::Compiled)
 $rxTempo = [regex]::new('(?i)\b(time|clock|what\s+day|today|current\s+date|date|hora|horas|hor[aá]rio|que\s+dia|hoje|agora)\b', [Text.RegularExpressions.RegexOptions]::Compiled)
 
 function Format-Duration {
@@ -115,6 +185,24 @@ function Format-Size {
         return (($Bytes / 1GB).ToString("0.00", $inv) + " GB")
     }
     return ("{0} MB" -f [int][Math]::Floor($Bytes / 1MB))
+}
+
+function Test-PortInUse {
+    param([int]$Port)
+    $client = $null
+    try {
+        $client = [Net.Sockets.TcpClient]::new()
+        $ar = $client.BeginConnect("127.0.0.1", $Port, $null, $null)
+        if ($ar.AsyncWaitHandle.WaitOne(100)) {
+            $client.EndConnect($ar)
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        if ($client) { $client.Dispose() }
+    }
 }
 
 function Read-NewBytes {
@@ -178,6 +266,149 @@ function Show-MenuGroup {
     }
 }
 
+function Show-Help {
+    Write-Host "--- In-Chat Commands ---" -ForegroundColor Cyan
+    Write-Host "  /help              Show this command list" -ForegroundColor Gray
+    Write-Host "  /mem               Show temporary session memory and window usage" -ForegroundColor Gray
+    Write-Host "  /mem <fact>        Pin a fact to temporary session memory" -ForegroundColor Gray
+    Write-Host "  /mem del <n>       Remove pinned note #n" -ForegroundColor Gray
+    Write-Host "  /mem clear         Clear pinned notes (keeps chat history)" -ForegroundColor Gray
+    Write-Host "  /temp [0.0-2.0]    Show or change sampling temperature live" -ForegroundColor Gray
+    Write-Host "  /stats             Show session stats and average generation speed" -ForegroundColor Gray
+    Write-Host "  /save [filename]   Export conversation to Markdown (default: chat_TIMESTAMP.md)" -ForegroundColor Gray
+    Write-Host "  /switch            Stop current server and pick another model" -ForegroundColor Gray
+    Write-Host "  /clear             Clear chat history and temporary session memory" -ForegroundColor Gray
+    Write-Host "  /exit              Stop llama-server and exit (aliases: /quit, /sair)" -ForegroundColor Gray
+}
+
+function Invoke-ChatStream {
+    param(
+        [string]$Url,
+        [string]$JsonBody,
+        [Diagnostics.Stopwatch]$Stopwatch,
+        [DateTime]$StartTime
+    )
+
+    $req = [Net.HttpWebRequest]::Create($Url)
+    $req.Method = "POST"
+    $req.ContentType = "application/json; charset=utf-8"
+    $req.KeepAlive = $true
+    $req.Timeout = 300000
+    $req.ReadWriteTimeout = 300000
+
+    $bytes = [Text.Encoding]::UTF8.GetBytes($JsonBody)
+    $req.ContentLength = $bytes.Length
+    $reqStream = $req.GetRequestStream()
+    try {
+        $reqStream.Write($bytes, 0, $bytes.Length)
+    } finally {
+        $reqStream.Dispose()
+    }
+
+    $resp = $null
+    $sr   = $null
+    $replySb       = [Text.StringBuilder]::new()
+    $usage         = $null
+    $timings       = $null
+    $ttft          = $null
+    $headerPrinted = $false
+    $inThink       = $false
+    $pending       = ""
+    $openTag       = "<think>"
+    $closeTag      = "</think>"
+
+    try {
+        $resp = $req.GetResponse()
+        $sr   = [IO.StreamReader]::new($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+
+        while ($null -ne ($line = $sr.ReadLine())) {
+            if (-not $line.StartsWith("data: ")) { continue }
+            $payload = $line.Substring(6)
+            if ($payload -eq "[DONE]") { break }
+
+            $chunk = $payload | ConvertFrom-Json
+            if ($null -ne $chunk.usage) { $usage = $chunk.usage }
+            if ($null -ne $chunk.timings) { $timings = $chunk.timings }
+
+            if ($null -eq $chunk.choices -or $chunk.choices.Count -eq 0) { continue }
+            $delta = $chunk.choices[0].delta.content
+            if ([string]::IsNullOrEmpty($delta)) { continue }
+
+            $outPiece = ""
+            if (-not $headerPrinted) {
+                $pending += $delta
+                if ($inThink) {
+                    $closeIdx = $pending.IndexOf($closeTag, [StringComparison]::OrdinalIgnoreCase)
+                    if ($closeIdx -ge 0) {
+                        $inThink = $false
+                        $after = $pending.Substring($closeIdx + $closeTag.Length).TrimStart()
+                        $pending = ""
+                        if ($after.Length -gt 0) {
+                            $outPiece = $after
+                        }
+                    }
+                } else {
+                    $trimmedStart = $pending.TrimStart()
+                    if ($trimmedStart.Length -eq 0) {
+                        continue
+                    }
+                    if ($trimmedStart.StartsWith($openTag, [StringComparison]::OrdinalIgnoreCase)) {
+                        $inThink = $true
+                        $closeIdx = $trimmedStart.IndexOf($closeTag, [StringComparison]::OrdinalIgnoreCase)
+                        if ($closeIdx -ge 0) {
+                            $inThink = $false
+                            $after = $trimmedStart.Substring($closeIdx + $closeTag.Length).TrimStart()
+                            $pending = ""
+                            if ($after.Length -gt 0) { $outPiece = $after }
+                        } else {
+                            $pending = $trimmedStart
+                        }
+                    } elseif ($openTag.StartsWith($trimmedStart, [StringComparison]::OrdinalIgnoreCase)) {
+                        # Partial prefix of "<think>", wait for next chunk
+                        continue
+                    } else {
+                        $outPiece = $trimmedStart
+                        $pending = ""
+                    }
+                }
+            } else {
+                $outPiece = $delta
+            }
+
+            if ($outPiece.Length -gt 0) {
+                if (-not $headerPrinted) {
+                    $ttft = $Stopwatch.Elapsed
+                    Write-Host ("AI [{0}]: " -f (Get-Date).ToString("HH:mm:ss")) -ForegroundColor Green -NoNewline
+                    $headerPrinted = $true
+                }
+                Write-Host $outPiece -NoNewline
+                [void]$replySb.Append($outPiece)
+            }
+        }
+
+        if (-not $headerPrinted -and -not $inThink -and $pending.Trim().Length -gt 0) {
+            $ttft = $Stopwatch.Elapsed
+            $finalText = $pending.Trim()
+            Write-Host ("AI [{0}]: " -f (Get-Date).ToString("HH:mm:ss")) -ForegroundColor Green -NoNewline
+            Write-Host $finalText -NoNewline
+            [void]$replySb.Append($finalText)
+            $headerPrinted = $true
+        }
+
+        if ($headerPrinted) { Write-Host "" }
+    } finally {
+        if ($sr) { $sr.Dispose() }
+        if ($resp) { $resp.Dispose() }
+    }
+
+    return [PSCustomObject]@{
+        Text    = $replySb.ToString().Trim()
+        Usage   = $usage
+        Timings = $timings
+        TTFT    = $ttft
+    }
+}
+
 $gpuStatusTxt = if ($hasGpuBackend) {
     "GPU Ready ($serverBackend)"
 } elseif ($gpuName) {
@@ -186,375 +417,532 @@ $gpuStatusTxt = if ($hasGpuBackend) {
     "CPU only"
 }
 
-Clear-Host
-Write-Host "==================================================================================" -ForegroundColor Cyan
-Write-Host "                      LOCAL LLAMA-SERVER  |  MODEL LAUNCHER" -ForegroundColor Cyan
-Write-Host ("        CPU: {0} cores / {1} threads  |  Ctx: {2}{3}" -f $physicalCores, $maxThreads, $ctxSize, $ramInfoTxt) -ForegroundColor DarkCyan
-Write-Host ("        Backend: {0}" -f $gpuStatusTxt) -ForegroundColor DarkCyan
-Write-Host "==================================================================================" -ForegroundColor Cyan
+$exitApp = $false
+while (-not $exitApp) {
+    $installedCount = 0
+    foreach ($m in $modelos) {
+        if (Test-Path -LiteralPath (Join-Path $baseDir $m.File)) { $installedCount++ }
+    }
 
-Show-MenuGroup -Title "Standard Models (censored)" -TitleColor "Green" -Filter "censored"
-Show-MenuGroup -Title "Uncensored Models (abliterated / Dolphin)" -TitleColor "Magenta" -Filter "uncensored"
+    try { Clear-Host } catch {}
+    Write-Host "==================================================================================" -ForegroundColor Cyan
+    Write-Host "                      LOCAL LLAMA-SERVER  |  MODEL LAUNCHER" -ForegroundColor Cyan
+    Write-Host ("        CPU: {0} cores / {1} threads  |  Ctx: {2}{3}" -f $physicalCores, $maxThreads, $ctxSize, $ramInfoTxt) -ForegroundColor DarkCyan
+    Write-Host ("        Backend: {0}  |  Models: {1}/{2} installed" -f $gpuStatusTxt, $installedCount, $modelos.Count) -ForegroundColor DarkCyan
+    Write-Host "==================================================================================" -ForegroundColor Cyan
 
-Write-Host ""
-Write-Host "  [ 0] Exit" -ForegroundColor DarkGray
-Write-Host "==================================================================================" -ForegroundColor Cyan
+    Show-MenuGroup -Title "Standard Models (censored)" -TitleColor "Green" -Filter "censored"
+    Show-MenuGroup -Title "Uncensored Models (abliterated / Dolphin)" -TitleColor "Magenta" -Filter "uncensored"
 
-$modelName       = $null
-$modelCensorship = $null
-$modelPath       = $null
-
-while ($null -eq $modelPath) {
     Write-Host ""
-    $choice = Read-Host "Select a model (1-$($modelos.Count), or 0 to exit)"
-    if ($null -eq $choice) { exit 0 }
-    $choice = $choice.Trim()
-    if ($choice -eq "0") { exit 0 }
+    Write-Host "  [ 0] Exit" -ForegroundColor DarkGray
+    Write-Host "==================================================================================" -ForegroundColor Cyan
 
-    $idx = 0
-    if ([int]::TryParse($choice, [ref]$idx) -and $idx -ge 1 -and $idx -le $modelos.Count) {
-        $sel = $modelos[$idx - 1]
-        $candidate = Join-Path $baseDir $sel.File
-        if (Test-Path -LiteralPath $candidate) {
-            $modelName       = $sel.File
-            $modelCensorship = $sel.Censorship
-            $modelPath       = $candidate
+    $modelName       = $null
+    $modelCensorship = $null
+    $modelPath       = $null
+
+    while ($null -eq $modelPath) {
+        Write-Host ""
+        $choice = Read-Host "Select a model (1-$($modelos.Count), or 0 to exit)"
+        if ($null -eq $choice) { $exitApp = $true; break }
+        $choice = $choice.Trim()
+        if ($choice -eq "0") { $exitApp = $true; break }
+
+        $idx = 0
+        if ([int]::TryParse($choice, [ref]$idx) -and $idx -ge 1 -and $idx -le $modelos.Count) {
+            $sel = $modelos[$idx - 1]
+            $candidate = Join-Path $baseDir $sel.File
+            if (Test-Path -LiteralPath $candidate) {
+                $modelName       = $sel.File
+                $modelCensorship = $sel.Censorship
+                $modelPath       = $candidate
+            } else {
+                Write-Host "Model file not found: $($sel.File) (run download-models.ps1 to install)" -ForegroundColor Red
+            }
         } else {
-            Write-Host "Model file not found: $($sel.File)" -ForegroundColor Red
+            Write-Host "Invalid option. Enter a number from 1 to $($modelos.Count), or 0 to exit." -ForegroundColor Yellow
+        }
+    }
+    if ($exitApp) { break }
+
+    # CPU threads: default Auto max = physical cores for generation, logical threads for batch
+    if (-not [string]::IsNullOrWhiteSpace($env:LLM_THREADS)) {
+        $threadsGen   = Get-EnvInt -Name "LLM_THREADS" -Default $physicalCores -Min 1 -Max $maxThreads
+        $threadsBatch = if (-not [string]::IsNullOrWhiteSpace($env:LLM_THREADS_BATCH)) {
+            Get-EnvInt -Name "LLM_THREADS_BATCH" -Default $maxThreads -Min 1 -Max $maxThreads
+        } else {
+            $threadsGen
         }
     } else {
-        Write-Host "Invalid option. Enter a number from 1 to $($modelos.Count), or 0 to exit." -ForegroundColor Yellow
-    }
-}
-
-# Hardware configuration: default to max available CPU threads, optional GPU offload
-$threadsGen   = if ($env:LLM_THREADS) { [Math]::Max(1, [Math]::Min($maxThreads, [int]$env:LLM_THREADS)) } else { $maxThreads }
-$threadsBatch = $maxThreads
-$gpuLayers    = if ($env:LLM_GPU_LAYERS) { [int]$env:LLM_GPU_LAYERS } else { 0 }
-
-if (-not $env:LLM_THREADS) {
-    Write-Host ""
-    $tInput = Read-Host ("CPU threads (1-{0}, Enter for max [{0}])" -f $maxThreads)
-    if (-not [string]::IsNullOrWhiteSpace($tInput)) {
-        $parsed = 0
-        if ([int]::TryParse($tInput.Trim(), [ref]$parsed) -and $parsed -ge 1 -and $parsed -le $maxThreads) {
-            $threadsGen   = $parsed
-            $threadsBatch = $parsed
-        } else {
-            Write-Host ("Invalid thread count. Using max available: {0}" -f $maxThreads) -ForegroundColor Yellow
-            $threadsGen   = $maxThreads
-            $threadsBatch = $maxThreads
-        }
-    }
-}
-
-if (-not $env:LLM_GPU_LAYERS) {
-    if ($hasGpuBackend) {
-        Write-Host ("GPU backend detected ({0}): {1}" -f $serverBackend, ($gpuDevices -join ", ")) -ForegroundColor Green
-        $gInput = Read-Host "Use GPU acceleration? (Y/n, Enter = Yes)"
-        if ([string]::IsNullOrWhiteSpace($gInput) -or $gInput.Trim() -match '^(?i)y') {
-            $gpuLayers = 99
-        }
-    } elseif ($gpuName) {
-        Write-Host ("Note: {0} detected, but current runtime ({1}) has no GPU offload backend. Running on CPU." -f $gpuName, (Split-Path $serverExe -Leaf)) -ForegroundColor DarkGray
-    }
-}
-
-$mem = if (Test-Path -LiteralPath $memoriaPath) {
-    (Get-Content -LiteralPath $memoriaPath -Raw -Encoding UTF8).Trim()
-} else {
-    "Respond clearly, objectively, and concisely. Do not output internal reasoning."
-}
-
-$todayStr = (Get-Date).ToString("dddd, yyyy-MM-dd", $inv)
-$sysBase  = "$mem`nToday's date: $todayStr."
-
-$pinnedNotes   = [System.Collections.Generic.List[string]]::new()
-$olderSummary  = [System.Collections.Generic.List[string]]::new()
-$fullHistory   = [System.Collections.Generic.List[object]]::new()
-
-function Build-SysMsg {
-    $sb = [Text.StringBuilder]::new($sysBase)
-    if ($pinnedNotes.Count -gt 0) {
-        [void]$sb.Append("`n`n# Temporary session memory")
-        foreach ($n in $pinnedNotes) { [void]$sb.Append("`n- $n") }
-    }
-    return $sb.ToString()
-}
-
-function Save-MemTemp {
-    $lines = [System.Collections.Generic.List[string]]::new()
-    $lines.Add("# Temporary session memory (started " + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + ")")
-    if ($pinnedNotes.Count -gt 0) {
-        $lines.Add("")
-        $lines.Add("## Pinned notes (/mem)")
-        foreach ($n in $pinnedNotes) { $lines.Add("- $n") }
-    }
-    if ($olderSummary.Count -gt 0) {
-        $lines.Add("")
-        $lines.Add("## Compacted earlier turns")
-        foreach ($r in $olderSummary) { $lines.Add("- $r") }
-    }
-    [IO.File]::WriteAllLines($memTempPath, $lines, [Text.UTF8Encoding]::new($false))
-}
-
-function Truncate-Text {
-    param([string]$Text, [int]$MaxLen = 90)
-    $t = ($Text -replace '\s+', ' ').Trim()
-    if ($t.Length -gt $MaxLen) { return $t.Substring(0, $MaxLen - 3) + "..." }
-    return $t
-}
-
-Remove-Item -LiteralPath $outLog, $errLog, $memTempPath -Force -ErrorAction SilentlyContinue
-
-$sessionStart  = Get-Date
-$sessionSw     = [Diagnostics.Stopwatch]::StartNew()
-$loadSw        = [Diagnostics.Stopwatch]::StartNew()
-$totalTurns    = 0
-$totalGen      = 0
-$totalPromptNw = 0
-$lastCtx       = 0
-$proc          = $null
-$wc            = $null
-
-$modeTxt = if ($gpuLayers -gt 0) { "GPU (ngl=$gpuLayers)" } else { "CPU ($threadsGen gen / $threadsBatch batch threads)" }
-
-Write-Host ""
-Write-Host ("=== Session started: {0} | Model: {1} [{2}] ===" -f $sessionStart.ToString("yyyy-MM-dd HH:mm:ss"), $modelName, $modelCensorship) -ForegroundColor Cyan
-Write-Host ("Starting llama-server ({0} | ctx: {1})..." -f $modeTxt, $ctxSize) -ForegroundColor Yellow
-
-$srvArgs = @(
-    "-m", "`"$modelPath`"",
-    "-c", "$ctxSize",
-    "-t", "$threadsGen",
-    "-tb", "$threadsBatch",
-    "-ngl", "$gpuLayers",
-    "-np", "1",
-    "--no-ui",
-    "--no-warmup",
-    "--reasoning", "off",
-    "--no-reasoning-preserve",
-    "--host", "127.0.0.1",
-    "--port", "$port"
-)
-
-try {
-    $proc = Start-Process -FilePath $serverExe -ArgumentList $srvArgs -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
-
-    $posOut = 0L
-    $posErr = 0L
-    $ready  = $false
-
-    $wc = [Net.WebClient]::new()
-    $wc.Encoding = [Text.Encoding]::UTF8
-
-    for ($i = 0; $i -lt 200; $i++) {
-        Flush-ServerLogs -PosOut ([ref]$posOut) -PosErr ([ref]$posErr)
-
-        if ($proc.HasExited) { break }
-        try {
-            $healthJson = $wc.DownloadString("$baseUrl/health")
-            if ($healthJson -match '"status"\s*:\s*"ok"') { $ready = $true; break }
-        } catch {}
-        Start-Sleep -Milliseconds 150
-    }
-
-    Start-Sleep -Milliseconds 100
-    Flush-ServerLogs -PosOut ([ref]$posOut) -PosErr ([ref]$posErr)
-
-    $loadSw.Stop()
-    $loadEnd = Get-Date
-
-    if (-not $ready) {
+        $threadsGen   = $physicalCores
+        $threadsBatch = $maxThreads
         Write-Host ""
-        Write-Host "Failed to start llama-server." -ForegroundColor Red
-        if ($posErr -eq 0 -and (Test-Path -LiteralPath $errLog)) {
-            Get-Content -LiteralPath $errLog -Tail 15 -Encoding UTF8
-        }
-        exit 1
-    }
-
-    $wc.Headers["Content-Type"] = "application/json; charset=utf-8"
-
-    $messages = [System.Collections.Generic.List[object]]::new()
-    $messages.Add(@{ role = "system"; content = (Build-SysMsg) })
-    Save-MemTemp
-
-    Write-Host ""
-    Write-Host ("[ Load   | Start: {0} | End: {1} | Took: {2} ]" -f $sessionStart.ToString("HH:mm:ss"), $loadEnd.ToString("HH:mm:ss"), (Format-Duration -Ts $loadSw.Elapsed)) -ForegroundColor Cyan
-    Write-Host ("Temporary memory active (auto-compact at {0}% ctx | file: memoria_sessao.tmp)" -f [int]($ctxTrimPct * 100)) -ForegroundColor DarkCyan
-    Write-Host "Ready! (Commands: /mem | /clear | /exit)" -ForegroundColor Cyan
-
-    while ($true) {
-        Write-Host ""
-        $userInput = Read-Host "You"
-        if ($null -eq $userInput -or $userInput -in @("/exit", "/quit", "/sair")) { break }
-        if ($userInput -eq "/clear") {
-            $fullHistory.Clear()
-            $pinnedNotes.Clear()
-            $olderSummary.Clear()
-            $messages.Clear()
-            $messages.Add(@{ role = "system"; content = (Build-SysMsg) })
-            Save-MemTemp
-            $lastCtx = 0
-            Write-Host "Conversation history and temporary memory cleared." -ForegroundColor Yellow
-            continue
-        }
-        if ($userInput -eq "/mem") {
-            Write-Host "--- Temporary session memory ---" -ForegroundColor Cyan
-            if ($pinnedNotes.Count -eq 0 -and $olderSummary.Count -eq 0) {
-                Write-Host "(empty) Use: /mem <fact to remember>" -ForegroundColor DarkGray
+        $tInput = Read-Host ("CPU threads [Enter = Auto max ({0} gen / {1} batch), N (1-{1}), or G/B]" -f $physicalCores, $maxThreads)
+        if (-not [string]::IsNullOrWhiteSpace($tInput)) {
+            $tTrim = $tInput.Trim()
+            if ($tTrim -match '^(\d+)\s*/\s*(\d+)$') {
+                $threadsGen   = [Math]::Max(1, [Math]::Min($maxThreads, [int]$Matches[1]))
+                $threadsBatch = [Math]::Max(1, [Math]::Min($maxThreads, [int]$Matches[2]))
+            } elseif ($tTrim -match '^\d+$') {
+                $parsed = [Math]::Max(1, [Math]::Min($maxThreads, [int]$tTrim))
+                $threadsGen   = $parsed
+                $threadsBatch = $parsed
             } else {
-                foreach ($n in $pinnedNotes) { Write-Host ("  [note] $n") -ForegroundColor White }
-                foreach ($r in $olderSummary) { Write-Host ("  [ctx]  $r") -ForegroundColor DarkGray }
-            }
-            Write-Host ("  Active window: {0}/{1} turns | Total history: {2} turns" -f [int](($messages.Count - 1) / 2), $maxTurnosJanela, [int]($fullHistory.Count / 2)) -ForegroundColor DarkCyan
-            continue
-        }
-        if ($userInput -match '^/mem\s+(.+)$') {
-            $note = $Matches[1].Trim()
-            if ($note) {
-                $pinnedNotes.Add($note)
-                $messages[0] = @{ role = "system"; content = (Build-SysMsg) }
-                Save-MemTemp
-                Write-Host ("Saved to temporary memory: $note") -ForegroundColor Yellow
-            }
-            continue
-        }
-        if ([string]::IsNullOrWhiteSpace($userInput)) { continue }
-
-        $messages.Add(@{ role = "user"; content = $userInput })
-
-        $payloadMsgs = $messages
-        if ($rxTempo.IsMatch($userInput)) {
-            $nowStr = (Get-Date).ToString("dddd, yyyy-MM-dd HH:mm:ss", $inv)
-            $payloadMsgs = [System.Collections.Generic.List[object]]::new($messages)
-            $payloadMsgs[$payloadMsgs.Count - 1] = @{ role = "user"; content = "$userInput (current local date/time: $nowStr)" }
-        }
-
-        $body = @{
-            messages          = $payloadMsgs
-            temperature       = 0.6
-            top_p             = 0.9
-            min_p             = 0.05
-            repeat_penalty    = 1.15
-            repeat_last_n     = 128
-            presence_penalty  = 0.2
-            frequency_penalty = 0.2
-            cache_prompt      = $true
-            stream            = $false
-        } | ConvertTo-Json -Depth 10 -Compress
-
-        $respStart = Get-Date
-        $respSw    = [Diagnostics.Stopwatch]::StartNew()
-        Write-Host ("Generating... (start: {0})" -f $respStart.ToString("HH:mm:ss")) -ForegroundColor DarkGray
-
-        try {
-            $jsonResp = $wc.UploadString("$baseUrl/v1/chat/completions", "POST", $body)
-            $respSw.Stop()
-            $respEnd = Get-Date
-
-            $resp = $jsonResp | ConvertFrom-Json
-            $text = [string]$resp.choices[0].message.content
-            $mThink = $rxThink.Match($text)
-            if ($mThink.Success) { $text = $mThink.Groups[1].Value.Trim() }
-            $text = $text.Trim()
-
-            $pTokens = if ($null -ne $resp.usage -and $null -ne $resp.usage.prompt_tokens) { [int]$resp.usage.prompt_tokens } else { 0 }
-            $cTokens = if ($null -ne $resp.usage -and $null -ne $resp.usage.completion_tokens) { [int]$resp.usage.completion_tokens } else { 0 }
-            $tTokens = if ($null -ne $resp.usage -and $null -ne $resp.usage.total_tokens) { [int]$resp.usage.total_tokens } else { $pTokens + $cTokens }
-
-            $cacheN  = $null
-            $promptN = $null
-            $pSpeed  = $null
-            $gSpeed  = $null
-
-            if ($null -ne $resp.timings) {
-                if ($null -ne $resp.timings.cache_n) { $cacheN = [int]$resp.timings.cache_n }
-                if ($null -ne $resp.timings.prompt_n) { $promptN = [int]$resp.timings.prompt_n }
-                if ($null -ne $resp.timings.predicted_n -and $cTokens -eq 0) { $cTokens = [int]$resp.timings.predicted_n }
-                if ($null -ne $resp.timings.prompt_per_second) { $pSpeed = [double]$resp.timings.prompt_per_second }
-                if ($null -ne $resp.timings.predicted_per_second) { $gSpeed = [double]$resp.timings.predicted_per_second }
-                if ($pTokens -eq 0 -and ($null -ne $cacheN -or $null -ne $promptN)) {
-                    $pTokens = [int]$cacheN + [int]$promptN
-                }
-                if ($tTokens -eq 0) { $tTokens = $pTokens + $cTokens }
-            }
-
-            if ($null -eq $gSpeed -and $cTokens -gt 0 -and $respSw.Elapsed.TotalSeconds -gt 0) {
-                $gSpeed = $cTokens / $respSw.Elapsed.TotalSeconds
-            }
-
-            $totalTurns++
-            $totalGen += $cTokens
-            $newThisTurn = if ($null -ne $promptN) { $promptN } else { $pTokens }
-            $totalPromptNw += $newThisTurn
-            $lastCtx = $tTokens
-
-            $pSpeedTxt = if ($null -ne $pSpeed) { $pSpeed.ToString("0.0", $inv) + " t/s" } else { "n/a" }
-            $gSpeedTxt = if ($null -ne $gSpeed) { $gSpeed.ToString("0.0", $inv) + " t/s" } else { "n/a" }
-            $promptDet = if ($null -ne $cacheN -and $null -ne $promptN) { " (cache: $cacheN, new: $promptN)" } else { "" }
-
-            Write-Host ("AI [{0}]: " -f $respEnd.ToString("HH:mm:ss")) -ForegroundColor Green -NoNewline
-            Write-Host $text
-            Write-Host ("[ Time   | Start: {0} | End: {1} | Took: {2} ]" -f $respStart.ToString("HH:mm:ss"), $respEnd.ToString("HH:mm:ss"), (Format-Duration -Ts $respSw.Elapsed)) -ForegroundColor DarkCyan
-            Write-Host ("[ Tokens | Prompt: {0}{1} | Reply: {2} | Ctx: {3}/{4} ]" -f $pTokens, $promptDet, $cTokens, $tTokens, $ctxSize) -ForegroundColor DarkCyan
-            Write-Host ("[ Speed  | Prompt: {0} | Gen: {1} ]" -f $pSpeedTxt, $gSpeedTxt) -ForegroundColor DarkCyan
-
-            $messages.Add(@{ role = "assistant"; content = $text })
-            $fullHistory.Add(@{ role = "user"; content = $userInput })
-            $fullHistory.Add(@{ role = "assistant"; content = $text })
-
-            $ctxLimit = [int]($ctxSize * $ctxTrimPct)
-            $maxWindowMsgs = $maxTurnosJanela * 2
-            if ($tTokens -ge $ctxLimit -and ($messages.Count - 1) -gt $maxWindowMsgs) {
-                $compacted = 0
-                while (($messages.Count - 1) -gt $maxWindowMsgs) {
-                    $uOld = [string]$messages[1].content
-                    $aOld = [string]$messages[2].content
-                    $messages.RemoveAt(1)
-                    $messages.RemoveAt(1)
-                    $olderSummary.Add(("U: {0} | AI: {1}" -f (Truncate-Text $uOld 60), (Truncate-Text $aOld 60)))
-                    $compacted++
-                }
-                while ($olderSummary.Count -gt $maxNotasResumo) { $olderSummary.RemoveAt(0) }
-                Save-MemTemp
-                Write-Host ("[ Memory | Compacted {0} older turn(s) into memoria_sessao.tmp to preserve KV cache ]" -f $compacted) -ForegroundColor DarkGray
-            }
-        } catch {
-            $respSw.Stop()
-            $errMsg = $_.Exception.Message
-            if ($_.Exception.InnerException -and $_.Exception.InnerException.Response) {
-                try {
-                    $sr = [IO.StreamReader]::new($_.Exception.InnerException.Response.GetResponseStream(), [Text.Encoding]::UTF8)
-                    $det = $sr.ReadToEnd()
-                    $sr.Dispose()
-                    if ($det) { $errMsg = "$errMsg | $det" }
-                } catch {}
-            }
-            Write-Host "Error: $errMsg" -ForegroundColor Red
-            Write-Host "If the $ctxSize-token context is full, type /clear." -ForegroundColor Yellow
-            if ($messages.Count -gt 1) {
-                $messages.RemoveAt($messages.Count - 1)
+                Write-Host ("Invalid thread count. Using Auto max: {0} gen / {1} batch" -f $physicalCores, $maxThreads) -ForegroundColor Yellow
             }
         }
     }
-} finally {
-    if ($wc) { $wc.Dispose() }
-    if ($proc -and -not $proc.HasExited) {
-        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-        [void]$proc.WaitForExit(2000)
+
+    # GPU offload layers
+    $gpuLayers = Get-EnvInt -Name "LLM_GPU_LAYERS" -Default 0 -Min 0 -Max 999
+    if ([string]::IsNullOrWhiteSpace($env:LLM_GPU_LAYERS)) {
+        if ($hasGpuBackend) {
+            Write-Host ("GPU backend detected ({0}): {1}" -f $serverBackend, ($gpuDevices -join ", ")) -ForegroundColor Green
+            $gInput = Read-Host "Use GPU acceleration? [Y/n or layer count 0-99, Enter = 99]"
+            $gTrim = if ($null -ne $gInput) { $gInput.Trim() } else { "" }
+            if ([string]::IsNullOrWhiteSpace($gTrim) -or $gTrim -match '^(?i)y(es)?$') {
+                $gpuLayers = 99
+            } elseif ($gTrim -match '^\d+$') {
+                $gpuLayers = [Math]::Max(0, [Math]::Min(999, [int]$gTrim))
+            } else {
+                $gpuLayers = 0
+            }
+        } elseif ($gpuName) {
+            Write-Host ("Note: {0} detected, but current runtime ({1}) has no GPU offload backend. Running on CPU." -f $gpuName, (Split-Path $serverExe -Leaf)) -ForegroundColor DarkGray
+        }
     }
+
+    # Resolve free port
+    $port = $basePort
+    if ($explicitPort) {
+        if (Test-PortInUse -Port $port) {
+            Write-Host ("Error: Port {0} (LLM_PORT) is already in use." -f $port) -ForegroundColor Red
+            exit 1
+        }
+    } else {
+        $foundPort = $false
+        for ($p = $basePort; $p -lt ($basePort + 20); $p++) {
+            if (-not (Test-PortInUse -Port $p)) {
+                if ($p -ne $basePort) {
+                    Write-Host ("Port {0} is busy; switching automatically to port {1}." -f $basePort, $p) -ForegroundColor Yellow
+                }
+                $port = $p
+                $foundPort = $true
+                break
+            }
+        }
+        if (-not $foundPort) {
+            Write-Host ("Error: No free port found in range {0}-{1}." -f $basePort, ($basePort + 19)) -ForegroundColor Red
+            exit 1
+        }
+    }
+    $baseUrl = "http://127.0.0.1:$port"
+
+    $todayStr = (Get-Date).ToString("dddd, yyyy-MM-dd", $inv)
+    $sysBase  = "$basePromptTxt`nToday's date: $todayStr."
+
+    $pinnedNotes  = [System.Collections.Generic.List[string]]::new()
+    $olderSummary = [System.Collections.Generic.List[string]]::new()
+    $fullHistory  = [System.Collections.Generic.List[object]]::new()
+    $temperature  = $defaultTemp
+
+    function Build-SysMsg {
+        $sb = [Text.StringBuilder]::new($sysBase)
+        if ($pinnedNotes.Count -gt 0) {
+            [void]$sb.Append("`n`n# Temporary session memory")
+            foreach ($n in $pinnedNotes) { [void]$sb.Append("`n- $n") }
+        }
+        return $sb.ToString()
+    }
+
+    function Save-MemTemp {
+        $lines = [System.Collections.Generic.List[string]]::new()
+        $lines.Add("# Temporary session memory (started " + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + ")")
+        if ($pinnedNotes.Count -gt 0) {
+            $lines.Add("")
+            $lines.Add("## Pinned notes (/mem)")
+            foreach ($n in $pinnedNotes) { $lines.Add("- $n") }
+        }
+        if ($olderSummary.Count -gt 0) {
+            $lines.Add("")
+            $lines.Add("## Compacted earlier turns")
+            foreach ($r in $olderSummary) { $lines.Add("- $r") }
+        }
+        [IO.File]::WriteAllLines($memTempPath, $lines, [Text.UTF8Encoding]::new($false))
+    }
+
+    function Truncate-Text {
+        param([string]$Text, [int]$MaxLen = 90)
+        $t = ($Text -replace '\s+', ' ').Trim()
+        if ($t.Length -gt $MaxLen) { return $t.Substring(0, $MaxLen - 3) + "..." }
+        return $t
+    }
+
     Remove-Item -LiteralPath $outLog, $errLog, $memTempPath -Force -ErrorAction SilentlyContinue
 
-    $sessionSw.Stop()
-    $sessionEnd = Get-Date
+    $sessionStart   = Get-Date
+    $sessionSw      = [Diagnostics.Stopwatch]::StartNew()
+    $loadSw         = [Diagnostics.Stopwatch]::StartNew()
+    $totalTurns     = 0
+    $totalGen       = 0
+    $totalPromptNw  = 0
+    $totalGenTimeS  = 0.0
+    $lastCtx        = 0
+    $switchModel    = $false
+    $proc           = $null
+    $healthWc       = $null
+
+    $modeTxt = if ($gpuLayers -gt 0) {
+        "GPU (ngl=$gpuLayers, $serverBackend)"
+    } else {
+        "CPU ($threadsGen gen / $threadsBatch batch threads)"
+    }
+
     Write-Host ""
-    Write-Host "=== Session Summary ===" -ForegroundColor Cyan
-    Write-Host ("Model:    {0} [{1}]" -f $modelName, $modelCensorship) -ForegroundColor Gray
-    Write-Host ("Mode:     {0}" -f $modeTxt) -ForegroundColor Gray
-    Write-Host ("Start:    {0}" -f $sessionStart.ToString("yyyy-MM-dd HH:mm:ss")) -ForegroundColor Gray
-    Write-Host ("End:      {0}" -f $sessionEnd.ToString("yyyy-MM-dd HH:mm:ss")) -ForegroundColor Gray
-    Write-Host ("Duration: {0}" -f (Format-Duration -Ts $sessionSw.Elapsed)) -ForegroundColor Gray
-    Write-Host ("Turns:    {0} | New prompt tokens: {1} | Generated tokens: {2} | Last ctx: {3}/{4}" -f $totalTurns, $totalPromptNw, $totalGen, $lastCtx, $ctxSize) -ForegroundColor Gray
+    Write-Host ("=== Session started: {0} | Model: {1} [{2}] ===" -f $sessionStart.ToString("yyyy-MM-dd HH:mm:ss"), $modelName, $modelCensorship) -ForegroundColor Cyan
+    Write-Host ("Starting llama-server ({0} | ctx: {1} | port: {2} | prompt: {3})..." -f $modeTxt, $ctxSize, $port, $promptSource) -ForegroundColor Yellow
+
+    $srvArgs = @(
+        "-m", "`"$modelPath`"",
+        "-c", "$ctxSize",
+        "-t", "$threadsGen",
+        "-tb", "$threadsBatch",
+        "-ngl", "$gpuLayers",
+        "-np", "1",
+        "--no-ui",
+        "--no-warmup",
+        "--reasoning", "off",
+        "--no-reasoning-preserve",
+        "--host", "127.0.0.1",
+        "--port", "$port"
+    )
+
+    try {
+        $proc = Start-Process -FilePath $serverExe -ArgumentList $srvArgs -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
+
+        $posOut = 0L
+        $posErr = 0L
+        $ready  = $false
+
+        $healthWc = [Net.WebClient]::new()
+        $healthWc.Encoding = [Text.Encoding]::UTF8
+
+        for ($i = 0; $i -lt 240; $i++) {
+            if ($verboseLogs) {
+                Flush-ServerLogs -PosOut ([ref]$posOut) -PosErr ([ref]$posErr)
+            }
+            if ($proc.HasExited) { break }
+            try {
+                $healthJson = $healthWc.DownloadString("$baseUrl/health")
+                if ($healthJson -match '"status"\s*:\s*"ok"') { $ready = $true; break }
+            } catch {}
+            Start-Sleep -Milliseconds 150
+        }
+
+        if ($verboseLogs) {
+            Start-Sleep -Milliseconds 100
+            Flush-ServerLogs -PosOut ([ref]$posOut) -PosErr ([ref]$posErr)
+        }
+
+        $loadSw.Stop()
+        $loadEnd = Get-Date
+
+        if (-not $ready) {
+            Write-Host ""
+            Write-Host "Failed to start llama-server." -ForegroundColor Red
+            if (Test-Path -LiteralPath $errLog) {
+                Get-Content -LiteralPath $errLog -Tail 20 -Encoding UTF8
+            }
+            exit 1
+        }
+
+        $messages = [System.Collections.Generic.List[object]]::new()
+        $messages.Add(@{ role = "system"; content = (Build-SysMsg) })
+        Save-MemTemp
+
+        Write-Host ""
+        Write-Host ("[ Ready  | Load: {0} ({1} -> {2}) | Temp: {3} | Port: {4} ]" -f (Format-Duration -Ts $loadSw.Elapsed), $sessionStart.ToString("HH:mm:ss"), $loadEnd.ToString("HH:mm:ss"), $temperature.ToString("0.00", $inv), $port) -ForegroundColor Cyan
+        Write-Host ("Memory: auto-compact at {0}% ctx (file: memoria_sessao.tmp)" -f [int]($ctxTrimPct * 100)) -ForegroundColor DarkCyan
+        Write-Host "Type /help for commands | /switch to change model | /exit to quit" -ForegroundColor Cyan
+
+        while ($true) {
+            Write-Host ""
+            $userInput = Read-Host "You"
+            if ($null -eq $userInput -or $userInput -in @("/exit", "/quit", "/sair")) {
+                $exitApp = $true
+                break
+            }
+            if ($userInput -eq "/switch") {
+                $switchModel = $true
+                break
+            }
+            if ($userInput -eq "/help") {
+                Show-Help
+                continue
+            }
+            if ($userInput -eq "/clear") {
+                $fullHistory.Clear()
+                $pinnedNotes.Clear()
+                $olderSummary.Clear()
+                $messages.Clear()
+                $messages.Add(@{ role = "system"; content = (Build-SysMsg) })
+                Save-MemTemp
+                $lastCtx = 0
+                Write-Host "Conversation history and temporary memory cleared." -ForegroundColor Yellow
+                continue
+            }
+            if ($userInput -eq "/mem") {
+                Write-Host "--- Temporary session memory ---" -ForegroundColor Cyan
+                if ($pinnedNotes.Count -eq 0 -and $olderSummary.Count -eq 0) {
+                    Write-Host "  (empty) Use: /mem <fact to remember>" -ForegroundColor DarkGray
+                } else {
+                    for ($nIdx = 0; $nIdx -lt $pinnedNotes.Count; $nIdx++) {
+                        Write-Host ("  [note #{0}] {1}" -f ($nIdx + 1), $pinnedNotes[$nIdx]) -ForegroundColor White
+                    }
+                    foreach ($r in $olderSummary) {
+                        Write-Host ("  [ctx]     {0}" -f $r) -ForegroundColor DarkGray
+                    }
+                }
+                Write-Host ("  Active window: {0}/{1} turns | Total history: {2} turns" -f [int](($messages.Count - 1) / 2), $maxTurnosJanela, [int]($fullHistory.Count / 2)) -ForegroundColor DarkCyan
+                continue
+            }
+            if ($userInput -eq "/mem clear") {
+                $pinnedNotes.Clear()
+                $messages[0] = @{ role = "system"; content = (Build-SysMsg) }
+                Save-MemTemp
+                Write-Host "Pinned notes cleared (chat history preserved)." -ForegroundColor Yellow
+                continue
+            }
+            if ($userInput -match '^/mem\s+del\s+(\d+)$') {
+                $delIdx = [int]$Matches[1] - 1
+                if ($delIdx -ge 0 -and $delIdx -lt $pinnedNotes.Count) {
+                    $removed = $pinnedNotes[$delIdx]
+                    $pinnedNotes.RemoveAt($delIdx)
+                    $messages[0] = @{ role = "system"; content = (Build-SysMsg) }
+                    Save-MemTemp
+                    Write-Host ("Removed note #{0}: {1}" -f ($delIdx + 1), $removed) -ForegroundColor Yellow
+                } else {
+                    Write-Host ("Invalid note index. Valid range: 1-{0}" -f $pinnedNotes.Count) -ForegroundColor Yellow
+                }
+                continue
+            }
+            if ($userInput -match '^/mem\s+(.+)$') {
+                $note = $Matches[1].Trim()
+                if ($note) {
+                    $pinnedNotes.Add($note)
+                    $messages[0] = @{ role = "system"; content = (Build-SysMsg) }
+                    Save-MemTemp
+                    Write-Host ("Saved to temporary memory (note #{0}): {1}" -f $pinnedNotes.Count, $note) -ForegroundColor Yellow
+                }
+                continue
+            }
+            if ($userInput -eq "/temp") {
+                Write-Host ("Current temperature: {0} (use: /temp 0.0-2.0)" -f $temperature.ToString("0.00", $inv)) -ForegroundColor Cyan
+                continue
+            }
+            if ($userInput -match '^/temp\s+(\S+)$') {
+                $tRaw = $Matches[1].Replace(",", ".")
+                $tNew = 0.0
+                if ([double]::TryParse($tRaw, [Globalization.NumberStyles]::Float, $inv, [ref]$tNew) -and $tNew -ge 0.0 -and $tNew -le 2.0) {
+                    $temperature = $tNew
+                    Write-Host ("Temperature updated to {0}." -f $temperature.ToString("0.00", $inv)) -ForegroundColor Yellow
+                } else {
+                    Write-Host "Invalid temperature. Enter a number between 0.0 and 2.0." -ForegroundColor Yellow
+                }
+                continue
+            }
+            if ($userInput -eq "/stats") {
+                $avgGen = if ($totalGenTimeS -gt 0 -and $totalGen -gt 0) { ($totalGen / $totalGenTimeS).ToString("0.0", $inv) + " t/s" } else { "n/a" }
+                $ctxPct = ($lastCtx / [double]$ctxSize * 100.0).ToString("0.0", $inv)
+                Write-Host "--- Session Stats ---" -ForegroundColor Cyan
+                Write-Host ("  Model:     {0} [{1}]" -f $modelName, $modelCensorship) -ForegroundColor Gray
+                Write-Host ("  Mode:      {0} | Temp: {1}" -f $modeTxt, $temperature.ToString("0.00", $inv)) -ForegroundColor Gray
+                Write-Host ("  Turns:     {0} | Pinned notes: {1} | Compacted: {2}" -f $totalTurns, $pinnedNotes.Count, $olderSummary.Count) -ForegroundColor Gray
+                Write-Host ("  Context:   {0}/{1} ({2}%)" -f $lastCtx, $ctxSize, $ctxPct) -ForegroundColor Gray
+                Write-Host ("  Tokens:    {0} new prompt | {1} generated | Avg gen: {2}" -f $totalPromptNw, $totalGen, $avgGen) -ForegroundColor Gray
+                Write-Host ("  Elapsed:   {0}" -f (Format-Duration -Ts $sessionSw.Elapsed)) -ForegroundColor Gray
+                continue
+            }
+            if ($userInput -match '^/save(?:\s+(.+))?$') {
+                if ($fullHistory.Count -eq 0) {
+                    Write-Host "Nothing to save yet." -ForegroundColor Yellow
+                    continue
+                }
+                $saveArg = if ($Matches[1]) { $Matches[1].Trim() } else { "chat_" + (Get-Date).ToString("yyyy-MM-dd_HHmmss") + ".md" }
+                $safeName = [IO.Path]::GetFileName($saveArg)
+                if ([string]::IsNullOrWhiteSpace($safeName)) { $safeName = "chat_" + (Get-Date).ToString("yyyy-MM-dd_HHmmss") + ".md" }
+                if (-not $safeName.EndsWith(".md", [StringComparison]::OrdinalIgnoreCase)) { $safeName += ".md" }
+                $savePath = Join-Path $baseDir $safeName
+
+                $mdLines = [System.Collections.Generic.List[string]]::new()
+                $mdLines.Add("# Chat Export — $modelName")
+                $mdLines.Add("")
+                $mdLines.Add("- **Date:** " + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"))
+                $mdLines.Add("- **Model:** ``$modelName`` ($modelCensorship)")
+                $mdLines.Add("- **Mode:** $modeTxt | **Context:** $ctxSize | **Temperature:** " + $temperature.ToString("0.00", $inv))
+                if ($pinnedNotes.Count -gt 0) {
+                    $mdLines.Add("")
+                    $mdLines.Add("## Pinned Memory")
+                    foreach ($n in $pinnedNotes) { $mdLines.Add("- $n") }
+                }
+                $mdLines.Add("")
+                $mdLines.Add("## Transcript")
+                foreach ($entry in $fullHistory) {
+                    $roleTitle = if ($entry.role -eq "user") { "You" } else { "AI" }
+                    $mdLines.Add("")
+                    $mdLines.Add("### $roleTitle")
+                    $mdLines.Add([string]$entry.content)
+                }
+                [IO.File]::WriteAllLines($savePath, $mdLines, [Text.UTF8Encoding]::new($false))
+                Write-Host ("Conversation saved to {0}" -f $safeName) -ForegroundColor Green
+                continue
+            }
+            if ([string]::IsNullOrWhiteSpace($userInput)) { continue }
+
+            $messages.Add(@{ role = "user"; content = $userInput })
+
+            $payloadMsgs = $messages
+            if ($rxTempo.IsMatch($userInput)) {
+                $nowStr = (Get-Date).ToString("dddd, yyyy-MM-dd HH:mm:ss", $inv)
+                $payloadMsgs = [System.Collections.Generic.List[object]]::new($messages)
+                $payloadMsgs[$payloadMsgs.Count - 1] = @{ role = "user"; content = "$userInput (current local date/time: $nowStr)" }
+            }
+
+            $body = @{
+                messages          = $payloadMsgs
+                temperature       = $temperature
+                top_p             = 0.9
+                min_p             = 0.05
+                repeat_penalty    = 1.15
+                repeat_last_n     = 128
+                presence_penalty  = 0.2
+                frequency_penalty = 0.2
+                cache_prompt      = $true
+                stream            = $true
+                stream_options    = @{ include_usage = $true }
+            } | ConvertTo-Json -Depth 10 -Compress
+
+            $respStart = Get-Date
+            $respSw    = [Diagnostics.Stopwatch]::StartNew()
+
+            try {
+                $result = Invoke-ChatStream -Url "$baseUrl/v1/chat/completions" -JsonBody $body -Stopwatch $respSw -StartTime $respStart
+                $respSw.Stop()
+                $respEnd = Get-Date
+
+                $text    = $result.Text
+                $usage   = $result.Usage
+                $timings = $result.Timings
+                $ttft    = $result.TTFT
+
+                $pTokens = if ($null -ne $usage -and $null -ne $usage.prompt_tokens) { [int]$usage.prompt_tokens } else { 0 }
+                $cTokens = if ($null -ne $usage -and $null -ne $usage.completion_tokens) { [int]$usage.completion_tokens } else { 0 }
+                $tTokens = if ($null -ne $usage -and $null -ne $usage.total_tokens) { [int]$usage.total_tokens } else { $pTokens + $cTokens }
+
+                $cacheN  = $null
+                $promptN = $null
+                $pSpeed  = $null
+                $gSpeed  = $null
+
+                if ($null -ne $timings) {
+                    if ($null -ne $timings.cache_n) { $cacheN = [int]$timings.cache_n }
+                    if ($null -ne $timings.prompt_n) { $promptN = [int]$timings.prompt_n }
+                    if ($null -ne $timings.predicted_n -and $cTokens -eq 0) { $cTokens = [int]$timings.predicted_n }
+                    if ($null -ne $timings.prompt_per_second) { $pSpeed = [double]$timings.prompt_per_second }
+                    if ($null -ne $timings.predicted_per_second) { $gSpeed = [double]$timings.predicted_per_second }
+                    if ($null -ne $timings.predicted_ms) { $totalGenTimeS += ([double]$timings.predicted_ms / 1000.0) }
+                    if ($pTokens -eq 0 -and ($null -ne $cacheN -or $null -ne $promptN)) {
+                        $pTokens = [int]$cacheN + [int]$promptN
+                    }
+                    if ($tTokens -eq 0) { $tTokens = $pTokens + $cTokens }
+                }
+
+                if ($null -eq $gSpeed -and $cTokens -gt 0 -and $respSw.Elapsed.TotalSeconds -gt 0) {
+                    $gSpeed = $cTokens / $respSw.Elapsed.TotalSeconds
+                }
+
+                $totalTurns++
+                $totalGen += $cTokens
+                $newThisTurn = if ($null -ne $promptN) { $promptN } else { $pTokens }
+                $totalPromptNw += $newThisTurn
+                $lastCtx = $tTokens
+
+                $ttftTxt   = if ($null -ne $ttft) { Format-Duration -Ts $ttft } else { "n/a" }
+                $pSpeedTxt = if ($null -ne $pSpeed) { $pSpeed.ToString("0.0", $inv) + " t/s" } else { "n/a" }
+                $gSpeedTxt = if ($null -ne $gSpeed) { $gSpeed.ToString("0.0", $inv) + " t/s" } else { "n/a" }
+                $promptDet = if ($null -ne $cacheN -and $null -ne $promptN) { " (cache: $cacheN, new: $promptN)" } else { "" }
+                $ctxPctTxt = ($tTokens / [double]$ctxSize * 100.0).ToString("0.0", $inv)
+
+                Write-Host ("[ Time   | TTFT: {0} | Total: {1} | {2} -> {3} ]" -f $ttftTxt, (Format-Duration -Ts $respSw.Elapsed), $respStart.ToString("HH:mm:ss"), $respEnd.ToString("HH:mm:ss")) -ForegroundColor DarkCyan
+                Write-Host ("[ Tokens | Prompt: {0}{1} | Reply: {2} | Ctx: {3}/{4} ({5}%) ]" -f $pTokens, $promptDet, $cTokens, $tTokens, $ctxSize, $ctxPctTxt) -ForegroundColor DarkCyan
+                Write-Host ("[ Speed  | Prompt: {0} | Gen: {1} ]" -f $pSpeedTxt, $gSpeedTxt) -ForegroundColor DarkCyan
+
+                $messages.Add(@{ role = "assistant"; content = $text })
+                $fullHistory.Add(@{ role = "user"; content = $userInput })
+                $fullHistory.Add(@{ role = "assistant"; content = $text })
+
+                $ctxLimit = [int]($ctxSize * $ctxTrimPct)
+                $maxWindowMsgs = $maxTurnosJanela * 2
+                if ($tTokens -ge $ctxLimit -and ($messages.Count - 1) -gt $maxWindowMsgs) {
+                    $compacted = 0
+                    while (($messages.Count - 1) -gt $maxWindowMsgs) {
+                        $uOld = [string]$messages[1].content
+                        $aOld = [string]$messages[2].content
+                        $messages.RemoveAt(1)
+                        $messages.RemoveAt(1)
+                        $olderSummary.Add(("U: {0} | AI: {1}" -f (Truncate-Text $uOld 60), (Truncate-Text $aOld 60)))
+                        $compacted++
+                    }
+                    while ($olderSummary.Count -gt $maxNotasResumo) { $olderSummary.RemoveAt(0) }
+                    Save-MemTemp
+                    Write-Host ("[ Memory | Compacted {0} older turn(s) into memoria_sessao.tmp to preserve KV cache ]" -f $compacted) -ForegroundColor DarkGray
+                }
+            } catch {
+                $respSw.Stop()
+                $errMsg = $_.Exception.Message
+                if ($_.Exception.InnerException -and $_.Exception.InnerException.Response) {
+                    try {
+                        $errSr = [IO.StreamReader]::new($_.Exception.InnerException.Response.GetResponseStream(), [Text.Encoding]::UTF8)
+                        $det = $errSr.ReadToEnd()
+                        $errSr.Dispose()
+                        if ($det) { $errMsg = "$errMsg | $det" }
+                    } catch {}
+                } elseif ($_.Exception.Response) {
+                    try {
+                        $errSr = [IO.StreamReader]::new($_.Exception.Response.GetResponseStream(), [Text.Encoding]::UTF8)
+                        $det = $errSr.ReadToEnd()
+                        $errSr.Dispose()
+                        if ($det) { $errMsg = "$errMsg | $det" }
+                    } catch {}
+                }
+                Write-Host "Error: $errMsg" -ForegroundColor Red
+                Write-Host "If the $ctxSize-token context is full, type /clear." -ForegroundColor Yellow
+                if ($messages.Count -gt 1) {
+                    $messages.RemoveAt($messages.Count - 1)
+                }
+            }
+        }
+    } finally {
+        if ($healthWc) { $healthWc.Dispose() }
+        if ($proc -and -not $proc.HasExited) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            [void]$proc.WaitForExit(3000)
+        }
+        Remove-Item -LiteralPath $outLog, $errLog, $memTempPath -Force -ErrorAction SilentlyContinue
+
+        $sessionSw.Stop()
+        $sessionEnd = Get-Date
+        $avgGenSummary = if ($totalGenTimeS -gt 0 -and $totalGen -gt 0) { ($totalGen / $totalGenTimeS).ToString("0.0", $inv) + " t/s" } else { "n/a" }
+        Write-Host ""
+        Write-Host "=== Session Summary ===" -ForegroundColor Cyan
+        Write-Host ("Model:    {0} [{1}]" -f $modelName, $modelCensorship) -ForegroundColor Gray
+        Write-Host ("Mode:     {0}" -f $modeTxt) -ForegroundColor Gray
+        Write-Host ("Start:    {0}" -f $sessionStart.ToString("yyyy-MM-dd HH:mm:ss")) -ForegroundColor Gray
+        Write-Host ("End:      {0}" -f $sessionEnd.ToString("yyyy-MM-dd HH:mm:ss")) -ForegroundColor Gray
+        Write-Host ("Duration: {0}" -f (Format-Duration -Ts $sessionSw.Elapsed)) -ForegroundColor Gray
+        Write-Host ("Turns:    {0} | New prompt: {1} | Generated: {2} (avg {3}) | Last ctx: {4}/{5}" -f $totalTurns, $totalPromptNw, $totalGen, $avgGenSummary, $lastCtx, $ctxSize) -ForegroundColor Gray
+    }
+
+    if (-not $switchModel) { break }
 }

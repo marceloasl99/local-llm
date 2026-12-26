@@ -8,6 +8,10 @@ runtime-cuda/
 runtime-vulkan/
 *.zip
 
+# Personal prompt overrides & exported chats
+system_prompt.md
+chat_*.md
+
 # Temporary session and log files
 *.tmp
 memoria_sessao.tmp
