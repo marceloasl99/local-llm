@@ -28,8 +28,11 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Key, Resize
-from textual.widgets import ContentSwitcher, DataTable, Input, OptionList, Static
+from textual.widgets import Button, ContentSwitcher, DataTable, Input, OptionList, SelectionList, Static
 from textual.widgets.option_list import Option
+from textual.widgets.selection_list import Selection
+
+import model_benchmark as mb
 
 BASE_DIR = Path(__file__).resolve().parent
 PROFILE_PATH = BASE_DIR / "hardware_profile.json"
@@ -253,39 +256,7 @@ def detect_runtimes() -> dict[str, Any]:
 
 
 def load_models() -> list[dict[str, Any]]:
-    models: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for item in CURATED_MODELS:
-        path = BASE_DIR / item["file"]
-        exists = path.is_file()
-        models.append(
-            {
-                "file": item["file"],
-                "path": path,
-                "censorship": item["censorship"],
-                "note": item["note"],
-                "exists": exists,
-                "size_bytes": path.stat().st_size if exists else 0,
-            }
-        )
-        seen.add(item["file"].lower())
-
-    for path in sorted(BASE_DIR.glob("*.gguf"), key=lambda p: p.name.lower()):
-        if path.name.lower() in seen:
-            continue
-        inferred = "uncensored" if RX_UNCENSORED.search(path.name) else "censored"
-        models.append(
-            {
-                "file": path.name,
-                "path": path,
-                "censorship": inferred,
-                "note": "custom local model",
-                "exists": True,
-                "size_bytes": path.stat().st_size,
-            }
-        )
-        seen.add(path.name.lower())
-    return models
+    return mb.load_catalog(BASE_DIR)
 
 
 def load_hardware_profile(cpu_name: str) -> dict[str, Any] | None:
@@ -320,7 +291,7 @@ class ComputePlan:
     source: str
 
 
-MENU_ORDER: tuple[str, ...] = ("model", "compute", "context", "config", "webapi")
+MENU_ORDER: tuple[str, ...] = ("model", "compute", "context", "config", "bench", "webapi")
 CTX_CHOICES: tuple[tuple[int, str], ...] = (
     (1024, "ultra-low RAM"),
     (2048, "default"),
@@ -486,6 +457,52 @@ class LocalLLMTui(App[None]):
         width: 100%;
     }
 
+    #bench-view {
+        height: 100%;
+        width: 100%;
+        background: #0d1117;
+    }
+
+    #bench-banner {
+        height: 1;
+        width: 100%;
+        background: #0f172a;
+        color: #7dd3fc;
+        padding: 0 1;
+        overflow: hidden;
+    }
+
+    #bench-select {
+        height: 1fr;
+        min-height: 5;
+        width: 100%;
+        background: #0d1117;
+        border: none;
+    }
+
+    #bench-controls {
+        height: 3;
+        width: 100%;
+        background: #161b22;
+        padding: 0 1;
+        align-vertical: middle;
+    }
+
+    #bench-controls Button {
+        margin: 0 1 0 0;
+        height: 1;
+        min-width: 12;
+        border: none;
+    }
+
+    #bench-log {
+        height: 10;
+        width: 100%;
+        background: #0a0e14;
+        padding: 0 1;
+        border-top: solid #30363d;
+    }
+
     #chat-scroll {
         height: 100%;
         width: 100%;
@@ -572,9 +589,9 @@ class LocalLLMTui(App[None]):
         Binding("f3", "open_menu_compute", "Compute", show=False),
         Binding("f4", "open_menu_context", "Context", show=False),
         Binding("f5", "open_menu_config", "Config", show=False),
-        Binding("f6", "open_menu_webapi", "Web/API", show=False),
-        Binding("f7", "show_mem", "Mem", show=False),
-        Binding("f8", "run_benchmark", "Bench", show=False),
+        Binding("f6", "open_menu_bench", "Bench", show=False),
+        Binding("f7", "open_menu_webapi", "API", show=False),
+        Binding("f8", "show_mem", "Mem", show=False),
         Binding("escape", "close_dropdown", "Close", show=False),
         Binding("ctrl+l", "clear_chat", "Clear", show=False),
         Binding("ctrl+q", "quit_app", "Quit", show=False),
@@ -589,6 +606,7 @@ class LocalLLMTui(App[None]):
         super().__init__()
         self.hw = detect_hardware()
         self.runtimes = detect_runtimes()
+        self.gpu_vram_gb = mb.parse_gpu_vram_gb(self.runtimes["gpu_devices"])
         self.models = load_models()
         self.hw_profile = load_hardware_profile(self.hw["cpu_name"])
         self.base_prompt, self.prompt_source = resolve_system_prompt()
@@ -739,6 +757,7 @@ class LocalLLMTui(App[None]):
                 yield MenuTrigger("", "compute", id="menu-compute")
                 yield MenuTrigger("", "context", id="menu-context")
                 yield MenuTrigger("", "config", id="menu-config")
+                yield MenuTrigger("", "bench", id="menu-bench")
                 yield MenuTrigger("", "webapi", id="menu-webapi")
                 yield Static("", id="menubar-spacer")
                 yield MenuTrigger("", "quit", id="menu-quit")
@@ -749,6 +768,15 @@ class LocalLLMTui(App[None]):
                 yield DataTable(id="model-table", cursor_type="row", zebra_stripes=True)
             with Vertical(id="chat-view"):
                 yield VerticalScroll(id="chat-scroll")
+            with Vertical(id="bench-view"):
+                yield Static("", id="bench-banner", markup=True)
+                yield SelectionList(id="bench-select")
+                with Horizontal(id="bench-controls"):
+                    yield Button("Run 5-Prompt Benchmark", id="btn-bench-run", variant="success")
+                    yield Button("Select Installed", id="btn-bench-installed", variant="primary")
+                    yield Button("Clear", id="btn-bench-clear")
+                    yield Button("Back to Chat", id="btn-bench-back")
+                yield VerticalScroll(id="bench-log")
 
         with Vertical(id="dropdown-overlay"):
             yield Static("", id="dropdown-title", markup=True)
@@ -786,21 +814,55 @@ class LocalLLMTui(App[None]):
     def _populate_model_table(self) -> None:
         table = self.query_one("#model-table", DataTable)
         table.clear(columns=True)
-        table.add_columns("#", "Model", "Size", "Tag", "Note", "Status")
+        table.add_columns("#", "Model", "Tier", "Size", "Tag", "Status", "Note")
         self._model_row_map.clear()
         for idx, m in enumerate(self.models, start=1):
             key = str(idx)
-            size_txt = _format_size(m["size_bytes"]) if m["exists"] else "-"
+            compat, _reason = mb.check_model_compatibility(m, self.hw, self.gpu_vram_gb)
+            tier_txt = m.get("tier", "4GB")
+            size_txt = (
+                _format_size(m["size_bytes"])
+                if m["exists"]
+                else f"~{m.get('approx_mb', 0)} MB"
+            )
             tag_txt = (
                 f"[magenta]{m['censorship']}[/magenta]"
                 if m["censorship"] == "uncensored"
                 else f"[green]{m['censorship']}[/green]"
             )
-            status_txt = "[green]ready[/green]" if m["exists"] else "[dim]missing[/dim]"
             if self.active_model and self.active_model["file"] == m["file"]:
                 status_txt = "[bold yellow]active[/bold yellow]"
-            table.add_row(str(idx), m["file"], size_txt, tag_txt, m["note"], status_txt, key=key)
+            elif not compat:
+                status_txt = f"[dim red]incompat ({tier_txt})[/dim red]"
+            elif m["exists"]:
+                status_txt = "[green]ready[/green]"
+            else:
+                status_txt = "[cyan]download[/cyan]"
+            table.add_row(str(idx), m["file"], tier_txt, size_txt, tag_txt, status_txt, m.get("note", ""), key=key)
             self._model_row_map[key] = m
+
+    def _populate_bench_list(self) -> None:
+        sel = self.query_one("#bench-select", SelectionList)
+        sel.clear_options()
+        for m in self.models:
+            compat, reason = mb.check_model_compatibility(m, self.hw, self.gpu_vram_gb)
+            tier = m.get("tier", "4GB")
+            sz = _format_size(m["size_bytes"]) if m["exists"] else f"~{m.get('approx_mb', 0)} MB"
+            if not compat:
+                label = f"[{tier}] {m['file']} ({sz}) — INCOMPATIBLE: {reason}"
+                sel.add_option(Selection(label, m["file"], initial_state=False, id=m["file"], disabled=True))
+            elif m["exists"]:
+                label = f"[{tier}] {m['file']} ({sz}, {m['censorship']}) [installed]"
+                sel.add_option(Selection(label, m["file"], initial_state=False, id=m["file"]))
+            else:
+                label = f"[{tier}] {m['file']} ({sz}, {m['censorship']}) [auto-download]"
+                sel.add_option(Selection(label, m["file"], initial_state=False, id=m["file"]))
+
+        b_banner = (
+            "5-Prompt Benchmark (Programação, Redação, Raciocínio, JSON, Técnica) → ChatGPT-ready .txt  "
+            "│  Space: select  │  Missing compatible models auto-download"
+        )
+        self.query_one("#bench-banner", Static).update(rich_escape(_truncate_line(b_banner, max(30, (self.size.width or 100) - 2))))
 
     def _refresh_chrome(self) -> None:
         width = max(40, self.size.width or 100)
@@ -836,13 +898,14 @@ class LocalLLMTui(App[None]):
         self.query_one("#header-line-1", Static).update(h1)
 
         # Header Line 2 (strictly 1 line clickable dropdown menu bar)
-        if width >= 100:
+        if width >= 108:
             labels = {
                 "model": "▾ Model [bold cyan]\\[F2][/bold cyan]",
                 "compute": "▾ Compute [bold cyan]\\[F3][/bold cyan]",
                 "context": "▾ Context [bold cyan]\\[F4][/bold cyan]",
                 "config": "▾ Config [bold cyan]\\[F5][/bold cyan]",
-                "webapi": "▾ Web/API [bold cyan]\\[F6][/bold cyan]",
+                "bench": "▾ Bench [bold cyan]\\[F6][/bold cyan]",
+                "webapi": "▾ API [bold cyan]\\[F7][/bold cyan]",
                 "quit": "[bold red]\\[Ctrl+Q][/bold red] Quit",
             }
         else:
@@ -851,8 +914,9 @@ class LocalLLMTui(App[None]):
                 "compute": "▾Mode",
                 "context": "▾Ctx",
                 "config": "▾Cfg",
+                "bench": "▾Bench",
                 "webapi": "▾API",
-                "quit": "\\[^Q] Quit",
+                "quit": "\\[^Q]",
             }
         for key, lbl in labels.items():
             widget = self.query_one(f"#menu-{key}", MenuTrigger)
@@ -1024,8 +1088,15 @@ class LocalLLMTui(App[None]):
         if self.busy:
             self.notify("Wait for the current operation to finish.", severity="warning")
             return
+        compat, reason = mb.check_model_compatibility(model, self.hw, self.gpu_vram_gb)
+        if not compat:
+            self.notify(f"Incompatible with this PC: {model['file']} ({reason})", severity="warning")
+            return
         if not model["exists"]:
-            self.notify(f"Model not installed: {model['file']}", severity="error")
+            if model.get("url"):
+                self._download_and_start_model(model, preserve_notes=preserve_notes)
+            else:
+                self.notify(f"Model not installed: {model['file']}", severity="error")
             return
         plan = self.resolve_compute_plan()
         if not plan.exe or not plan.exe.is_file():
@@ -1046,6 +1117,37 @@ class LocalLLMTui(App[None]):
         )
         self._refresh_chrome()
         self._start_model_worker(model, plan)
+
+    @work(thread=True)
+    def _download_and_start_model(self, model: dict[str, Any], preserve_notes: bool = False) -> None:
+        self.busy = True
+        self.status_state = "Downloading"
+        self.gen_started_at = time.monotonic()
+        self.call_from_thread(self._refresh_status_bar)
+        self.call_from_thread(
+            self._append_widget,
+            f"[cyan]Downloading[/cyan] [white]{rich_escape(model['file'])}[/white] (~{model.get('approx_mb', 0)} MB) from Hugging Face…",
+            "chat-sys",
+        )
+        try:
+            dest = mb.download_model_file(
+                model,
+                BASE_DIR,
+                progress_cb=lambda m: self.call_from_thread(self._append_widget, f"[dim]{rich_escape(m)}[/dim]", "chat-sys"),
+            )
+            model["path"] = dest
+            model["exists"] = True
+            model["size_bytes"] = dest.stat().st_size
+            self.busy = False
+            self.gen_started_at = None
+            self.call_from_thread(self._populate_model_table)
+            self.call_from_thread(self._start_model, model, preserve_notes)
+        except Exception as exc:
+            self.busy = False
+            self.gen_started_at = None
+            self.status_state = "Error"
+            self.call_from_thread(self._append_widget, f"[bold red]Download failed:[/bold red] {rich_escape(str(exc))}", "chat-msg")
+            self.call_from_thread(self._refresh_chrome)
 
     @work(thread=True)
     def _start_model_worker(self, model: dict[str, Any], plan: ComputePlan) -> None:
@@ -1528,23 +1630,37 @@ class LocalLLMTui(App[None]):
         highlight_id: str | None = None
 
         if menu_key == "model":
-            title = "Model Selection  (←/→ switch, Esc close)"
+            title = "Model Catalog  (4GB / 8GB / 16GB Tiers)"
+            last_tier = None
             for idx, m in enumerate(self.models, start=1):
+                tier = m.get("tier", "4GB")
+                if tier != last_tier:
+                    if last_tier is not None:
+                        opts.append(None)
+                    last_tier = tier
+                compat, _reason = mb.check_model_compatibility(m, self.hw, self.gpu_vram_gb)
                 is_active = bool(self.active_model and self.active_model["file"] == m["file"])
                 dot = "●" if is_active else " "
-                sz = _format_size(m["size_bytes"]) if m["exists"] else "missing"
-                short_tag = "unc" if m["censorship"] == "uncensored" else "std"
+                sz = _format_size(m["size_bytes"]) if m["exists"] else f"~{m.get('approx_mb', 0)}M"
+                state = "incompat" if not compat else ("ready" if m["exists"] else "dl")
                 name = m["file"]
-                if len(name) > 28:
-                    name = name[:25] + "…"
+                if len(name) > 25:
+                    name = name[:22] + "…"
                 oid = f"model:{idx - 1}"
-                label = f"{dot} {idx:>2}. {name:<28} {sz:>7} {short_tag}"
-                opts.append(Option(label, id=oid, disabled=not m["exists"]))
+                label = f"{dot} [{tier:<4}] {name:<25} {sz:>7} {state}"
+                opts.append(Option(label, id=oid, disabled=not compat))
                 if is_active:
                     highlight_id = oid
             opts.append(None)
-            opts.append(Option("  Open Full Model Table…", id="model:table"))
+            opts.append(Option("  Full Model & Tier Table…", id="model:table"))
+            opts.append(Option("  Fetch Trending GGUF (Hugging Face)…", id="model:hf"))
             return title, opts, highlight_id
+
+        if menu_key == "bench":
+            title = "Benchmark Suite  (Quality & Hardware)"
+            opts.append(Option("  5-Prompt Model Benchmark (→ .txt)…", id="bench:models"))
+            opts.append(Option("  Hardware Benchmark (CPU/Hybrid/GPU)", id="bench:hardware"))
+            return title, opts, "bench:models"
 
         if menu_key == "compute":
             title = "Compute Backend  (CPU / Hybrid / GPU)"
@@ -1610,7 +1726,7 @@ class LocalLLMTui(App[None]):
     def _position_dropdown(self, menu_key: str) -> None:
         screen_w = max(40, self.size.width or 100)
         screen_h = max(16, self.size.height or 24)
-        panel_w = min(50, max(32, screen_w - 2)) if menu_key == "model" else min(44, max(30, screen_w - 2))
+        panel_w = min(56, max(34, screen_w - 2)) if menu_key == "model" else min(46, max(30, screen_w - 2))
         max_list_h = max(4, screen_h - 7)  # Keep rows 0..1 header & H-2..H-1 footer completely clear
 
         trigger = self.query_one(f"#menu-{menu_key}", MenuTrigger)
@@ -1664,10 +1780,19 @@ class LocalLLMTui(App[None]):
         if group == "model":
             if value == "table":
                 self.action_show_models()
+            elif value == "hf":
+                self._fetch_hf_trending("")
             elif value.isdigit():
                 idx = int(value)
                 if 0 <= idx < len(self.models):
                     self._start_model(self.models[idx])
+            return
+
+        if group == "bench":
+            if value == "models":
+                self.action_show_bench_models()
+            elif value == "hardware":
+                self.action_run_benchmark()
             return
 
         if group == "compute":
@@ -1752,8 +1877,109 @@ class LocalLLMTui(App[None]):
     def action_open_menu_config(self) -> None:
         self.toggle_dropdown("config")
 
+    def action_open_menu_bench(self) -> None:
+        self.toggle_dropdown("bench")
+
     def action_open_menu_webapi(self) -> None:
         self.toggle_dropdown("webapi")
+
+    def action_show_bench_models(self) -> None:
+        self._populate_bench_list()
+        self.query_one("#main-area", ContentSwitcher).current = "bench-view"
+        self.query_one("#bench-select", SelectionList).focus()
+
+    @on(Button.Pressed, "#btn-bench-installed")
+    def _on_bench_select_installed(self) -> None:
+        sel = self.query_one("#bench-select", SelectionList)
+        for m in self.models:
+            compat, _ = mb.check_model_compatibility(m, self.hw, self.gpu_vram_gb)
+            if compat and m["exists"]:
+                sel.select(m["file"])
+
+    @on(Button.Pressed, "#btn-bench-clear")
+    def _on_bench_clear(self) -> None:
+        self.query_one("#bench-select", SelectionList).deselect_all()
+
+    @on(Button.Pressed, "#btn-bench-back")
+    def _on_bench_back(self) -> None:
+        target = "chat-view" if self.active_model else "models-view"
+        self.query_one("#main-area", ContentSwitcher).current = target
+        self.query_one("#prompt-input", Input).focus()
+
+    @on(Button.Pressed, "#btn-bench-run")
+    def _on_bench_run(self) -> None:
+        if self.busy:
+            self.notify("Another operation is currently running.", severity="warning")
+            return
+        selected = list(self.query_one("#bench-select", SelectionList).selected)
+        if not selected:
+            self.notify("Select at least one compatible model first (Space/Click).", severity="warning")
+            return
+        blog = self.query_one("#bench-log", VerticalScroll)
+        blog.remove_children()
+        self.busy = True
+        self.status_state = "Benchmarking"
+        self.gen_started_at = time.monotonic()
+        self._refresh_status_bar()
+        self._run_multi_bench_worker(selected)
+
+    @work(thread=True)
+    def _run_multi_bench_worker(self, model_files: list[str]) -> None:
+        def append_log(msg: str) -> None:
+            def _do() -> None:
+                scroll = self.query_one("#bench-log", VerticalScroll)
+                scroll.mount(Static(rich_escape(msg), markup=True))
+                scroll.scroll_end(animate=False)
+            self.call_from_thread(_do)
+
+        plan = self.resolve_compute_plan()
+        try:
+            report_path, results = mb.run_multi_model_benchmark(
+                model_files=model_files,
+                base_dir=BASE_DIR,
+                server_exe=plan.exe,
+                ngl=plan.ngl,
+                threads_gen=self.threads_gen,
+                threads_batch=self.threads_batch,
+                ctx_size=self.ctx_size,
+                max_tokens=320,
+                temperature=0.2,
+                port_start=18096,
+                hw=self.hw,
+                gpu_vram_gb=self.gpu_vram_gb,
+                mode_label=plan.label,
+                allow_download=True,
+                progress_cb=append_log,
+            )
+            ok_n = sum(1 for r in results if r["status"] == "OK")
+            append_log(f"DONE: {ok_n}/{len(results)} models evaluated -> {report_path.name}")
+            self.call_from_thread(self.notify, f"Benchmark saved: {report_path.name}")
+            self.models = load_models()
+            self.call_from_thread(self._populate_model_table)
+            self.call_from_thread(self._populate_bench_list)
+        except Exception as exc:
+            append_log(f"[ERROR] {exc}")
+            self.call_from_thread(self.notify, f"Benchmark error: {exc}", severity="error")
+        finally:
+            self.busy = False
+            self.gen_started_at = None
+            self.status_state = "Server mode" if self.interface_mode == "server" else "Idle"
+            self.call_from_thread(self._refresh_chrome)
+
+    @work(thread=True)
+    def _fetch_hf_trending(self, query: str) -> None:
+        self.call_from_thread(setattr, self.query_one("#main-area", ContentSwitcher), "current", "chat-view")
+        title = f"Hugging Face Trending GGUF ({query})" if query else "Hugging Face Trending GGUF Models"
+        self.call_from_thread(self._append_widget, f"[cyan]Fetching {rich_escape(title)}…[/cyan]", "chat-sys")
+        try:
+            items = mb.fetch_hf_trending_gguf(query=query, limit=12)
+            lines = [f"[bold cyan]{rich_escape(title)}[/bold cyan]"]
+            for idx, it in enumerate(items, start=1):
+                dl = f"{it['downloads']:,}".replace(",", ".")
+                lines.append(f"  {idx:>2}. [{it['tier']:<4}] {rich_escape(it['id']):<48} ↓{dl:>9}  ♥{it['likes']}")
+            self.call_from_thread(self._append_widget, "\n".join(lines), "chat-box")
+        except Exception as exc:
+            self.call_from_thread(self._append_widget, f"[red]HF fetch failed: {rich_escape(str(exc))}[/red]", "chat-msg")
 
     def _set_ctx_size(self, new_ctx: int) -> None:
         new_ctx = max(512, min(131072, new_ctx))
@@ -1793,11 +2019,19 @@ class LocalLLMTui(App[None]):
             else:
                 self.notify("Usage: /ctx <size> (e.g. 1024, 2048, 4096, 8192)", severity="warning")
             return
+        if cmd == "/bench-models":
+            self.action_show_bench_models()
+            return
+        if cmd == "/hf":
+            self._fetch_hf_trending(arg)
+            return
         if cmd == "/help":
             self.query_one("#main-area", ContentSwitcher).current = "chat-view"
             self._append_widget(
                 "[bold cyan]Commands:[/bold cyan]\n"
-                "  /models, /switch   Show model picker\n"
+                "  /models, /switch   Show model & tier table (4GB/8GB/16GB)\n"
+                "  /hf [query]        Fetch trending GGUF models live from Hugging Face\n"
+                "  /bench-models      Open 5-prompt multi-model benchmark suite (→ .txt)\n"
                 "  /config            Open Configuration dropdown menu\n"
                 "  /ctx [size]        Open Context menu or set context window (512-131072)\n"
                 "  /mode [auto|cpu|hybrid|gpu]  Change compute mode\n"
@@ -1813,7 +2047,7 @@ class LocalLLMTui(App[None]):
                 "  /save [file]       Export conversation to Markdown\n"
                 "  /clear             Clear chat history & temporary memory\n"
                 "  /exit              Stop llama-server and quit\n"
-                "[dim]Menus: F2 Model │ F3 Compute │ F4 Context │ F5 Config │ F6 Web/API │ F7 Mem │ F8 Bench │ ←/→ Switch │ Esc Close │ ^Q Quit[/dim]",
+                "[dim]Menus: F2 Model │ F3 Compute │ F4 Context │ F5 Config │ F6 Bench │ F7 API │ F8 Mem │ ←/→ Switch │ Esc Close │ ^Q Quit[/dim]",
                 "chat-box",
             )
             return

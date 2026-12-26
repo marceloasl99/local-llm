@@ -8,8 +8,9 @@ runtime-cuda/
 runtime-vulkan/
 *.zip
 
-# Local hardware profile & personal overrides
+# Local hardware profile, benchmark reports & personal overrides
 hardware_profile.json
+benchmark_report_*.txt
 system_prompt.md
 chat_*.md
 

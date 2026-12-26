@@ -30,7 +30,9 @@ A lightweight Windows terminal launcher for running local `.gguf` language model
 - **One-Click Runtime & Model Installers**:
   - `download-runtime.ps1` fetches the latest Windows `llama.cpp` **Vulkan GPU** and/or **CPU** builds directly from GitHub Releases.
   - `download-models.ps1` downloads curated `Q4_K_M` models from Hugging Face with resumable `curl.exe` transfers.
-- **Interactive Top-Bar Configuration Dropdowns (`tui.py`, default when `textual` is installed)**: Full mouse & keyboard dropdown menus right in the fixed 2-line top header (**`▾ Model [F2]`**, **`▾ Compute [F3]`**, **`▾ Context [F4]`**, **`▾ Config [F5]`**, **`▾ Web/API [F6]`**). Change model, CPU/Hybrid/GPU mode, context window (`1024–16384`), temperature, interface mode, Web UI toggle, and auto-compact threshold without leaving the terminal — seamlessly restarting `llama-server.exe` when needed while preserving pinned notes. Adapts cleanly to any terminal size (`80×24` to `120×34+`) and falls back automatically to the zero-dependency PowerShell CLI (`.\run.bat --classic`).
+- **Interactive Top-Bar Configuration Dropdowns (`tui.py`, default when `textual` is installed)**: Full mouse & keyboard dropdown menus right in the fixed 2-line top header (**`▾ Model [F2]`**, **`▾ Compute [F3]`**, **`▾ Context [F4]`**, **`▾ Config [F5]`**, **`▾ Bench [F6]`**, **`▾ API [F7]`**). Change model, CPU/Hybrid/GPU mode, context window (`1024–16384`), temperature, interface mode, Web UI toggle, and auto-compact threshold without leaving the terminal — seamlessly restarting `llama-server.exe` when needed while preserving pinned notes.
+- **Hardware-Tiered Hugging Face Catalog (`models_catalog.json` — `4GB / 8GB / 16GB`)**: Automatically detects your PC's RAM and GPU VRAM and **disables incompatible models** (e.g., `7B–14B` models appear disabled on an 8 GB laptop, and automatically unlock on a 12–24 GB+ PC or 8–16 GB GPU). Search trending GGUF models live from Hugging Face via `/hf [query]`.
+- **5-Prompt Multi-Model Benchmark Suite (`model_benchmark.py` / `▾ Bench [F6]`)**: Pick any number of compatible models, auto-download missing ones, run **5 specialized evaluation prompts** (**Programação**, **Redação em texto corrido**, **Raciocínio & Matemática**, **Extração Estruturada/JSON**, **Explicação Técnica**), and export ONE organized **ChatGPT-ready `.txt` report** (`benchmark_report_*.txt`) with speed, TTFT, tokens, verbatim responses, and a ready-to-paste grading prompt!
 - **Built-in Web Browser UI & OpenAI-Compatible Local API**: Always prints clickable URLs (`http://127.0.0.1:18080` for Llama Chat in your browser and `/v1/chat/completions` for local apps/scripts). Open the browser anytime with `/web` (or `[O]` in server mode) and test the API live with `[T]`.
 - **Organized Model Catalog + Auto-Discovery**: Groups models into **Standard (`censored`)** and **Uncensored (`uncensored`)** sections. Any extra `.gguf` file dropped into the folder is detected automatically.
 - **Live SSE Streaming with `<think>` Suppression**: Streams tokens live, tracks **TTFT** (*Time to First Token*), and strips leading `<think>...</think>` blocks cleanly.
@@ -41,9 +43,14 @@ A lightweight Windows terminal launcher for running local `.gguf` language model
 ## Screenshots
 
 ### Top-Bar Configuration Dropdown Menu (`tui.py`)
-Floating overlay dropdown menus right beneath the fixed 2-line header (`▾ Model [F2]`, `▾ Compute [F3]`, `▾ Context [F4]`, `▾ Config [F5]`, `▾ Web/API [F6]`) — click with the mouse or navigate with `F2–F6`, `←/→`, `Enter`, and `Esc`.
+Floating overlay dropdown menus right beneath the fixed 2-line header (`▾ Model [F2]`, `▾ Compute [F3]`, `▾ Context [F4]`, `▾ Config [F5]`, `▾ Bench [F6]`, `▾ API [F7]`) showing `4GB / 8GB / 16GB` tiers with automatic hardware gating (`incompat` disabled on this 7.7 GB laptop).
 
 ![Top Configuration Dropdown Menu](docs/screenshots/tui-dropdown.png)
+
+### 5-Prompt Multi-Model Benchmark Suite (`tui.py` → `▾ Bench [F6]`)
+Select compatible models (missing ones auto-download; `8GB`/`16GB` models are disabled on incompatible laptops), run all 5 evaluation prompts, and export a single ChatGPT-ready `.txt` report.
+
+![5-Prompt Multi-Model Benchmark Suite](docs/screenshots/tui-bench-models.png)
 
 ### Responsive TUI — Live Chat & Fixed Telemetry Footer (`tui.py`)
 Real capture from `.\run.bat` running `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`: strictly 2-line fixed header with dropdown menu bar, scrollable streaming chat with `/mem` recall and live API test, and 2-line fixed input + telemetry footer (`Ctx`, `Tok`, `cache`, `t/s`, `TTFT`, `Temp`, `Mem`).
@@ -240,30 +247,64 @@ Measured on **11th Gen Intel Core i5-1135G7 (4C/8T)**, **7.7 GB RAM**, **Intel I
 
 ---
 
-## Model Catalog
+## Model Catalog (`4GB / 8GB / 16GB` Hardware Tiers)
 
-All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf` files are discovered automatically.
+All catalog entries live in [`models_catalog.json`](models_catalog.json) with verified Hugging Face `Q4_K_M` download URLs and minimum hardware requirements (`min_vram_gb` / `min_ram_gb`). Incompatible tiers are **automatically disabled** in the TUI dropdown, benchmark selector, and downloader on low-RAM laptops — and **automatically unlocked** on PCs with sufficient VRAM/RAM. Extra `.gguf` files dropped in the project root are discovered automatically.
 
-### Standard Models (`censored`)
+### `4GB` Tier *(Laptops with 6–8 GB RAM or 4 GB GPUs)*
 
-| File | Approx. Size | Source / Notes |
-| --- | :---: | --- |
-| `lfm3.gguf` | 1.05 GB | Local model (Liquid AI LFM3) |
-| `qwen.gguf` | 378 MB | Local ultra-light Qwen model |
-| `Llama-3.2-1B-Instruct-Q4_K_M.gguf` | 770 MB | [`bartowski/Llama-3.2-1B-Instruct-GGUF`](https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF) |
-| `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf` | 940 MB | [`bartowski/Qwen2.5-1.5B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF) |
-| `SmolLM2-1.7B-Instruct-Q4_K_M.gguf` | 1007 MB | [`bartowski/SmolLM2-1.7B-Instruct-GGUF`](https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF) |
-| `gemma-3-1b-it-Q4_K_M.gguf` | 769 MB | [`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF) |
+| File | Approx. Size | Tag | Source / Notes |
+| --- | :---: | :---: | --- |
+| `lfm3.gguf` | 1.05 GB | censored | Local model (Liquid AI LFM3) |
+| `qwen.gguf` | 378 MB | censored | Local ultra-light Qwen model |
+| `Llama-3.2-1B-Instruct-Q4_K_M.gguf` | 770 MB | censored | [`bartowski/Llama-3.2-1B-Instruct-GGUF`](https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF) |
+| `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf` | 940 MB | censored | [`bartowski/Qwen2.5-1.5B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF) |
+| `SmolLM2-1.7B-Instruct-Q4_K_M.gguf` | 1007 MB | censored | [`bartowski/SmolLM2-1.7B-Instruct-GGUF`](https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF) |
+| `gemma-3-1b-it-Q4_K_M.gguf` | 769 MB | censored | [`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF) |
+| `gemma-3-1b-it-abliterated.q4_k_m.gguf` | 769 MB | uncensored | Local Gemma 3 1B abliterated |
+| `Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf` | 770 MB | uncensored | [`bartowski/Dolphin3.0-Llama3.2-1B-GGUF`](https://huggingface.co/bartowski/Dolphin3.0-Llama3.2-1B-GGUF) |
+| `Llama-3.2-1B-Instruct-abliterated.Q4_K_M.gguf` | 911 MB | uncensored | [`mradermacher/Llama-3.2-1B-Instruct-abliterated-GGUF`](https://huggingface.co/mradermacher/Llama-3.2-1B-Instruct-abliterated-GGUF) |
+| `Qwen2.5-1.5B-Instruct-abliterated.Q4_K_M.gguf` | 940 MB | uncensored | [`mradermacher/Qwen2.5-1.5B-Instruct-abliterated-GGUF`](https://huggingface.co/mradermacher/Qwen2.5-1.5B-Instruct-abliterated-GGUF) |
+| `SmolLM2-1.7B-Instruct-abliterated.Q4_K_M.gguf` | 1007 MB | uncensored | [`mradermacher/SmolLM2-1.7B-Instruct-abliterated-GGUF`](https://huggingface.co/mradermacher/SmolLM2-1.7B-Instruct-abliterated-GGUF) |
+| `Qwen2.5-3B-Instruct-Q4_K_M.gguf` | 1.93 GB | censored | [`bartowski/Qwen2.5-3B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF) |
+| `Llama-3.2-3B-Instruct-Q4_K_M.gguf` | 2.02 GB | censored | [`bartowski/Llama-3.2-3B-Instruct-GGUF`](https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF) |
 
-### Uncensored Models (`uncensored`)
+### `8GB` Tier *(PCs with ≥8 GB VRAM or ≥12 GB RAM — `gemma-3-4b`: ≥6 GB VRAM / ≥10 GB RAM)*
 
-| File | Approx. Size | Source / Notes |
-| --- | :---: | --- |
-| `gemma-3-1b-it-abliterated.q4_k_m.gguf` | 769 MB | Local Gemma 3 1B abliterated |
-| `Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf` | 770 MB | [`bartowski/Dolphin3.0-Llama3.2-1B-GGUF`](https://huggingface.co/bartowski/Dolphin3.0-Llama3.2-1B-GGUF) |
-| `Llama-3.2-1B-Instruct-abliterated.Q4_K_M.gguf` | 911 MB | [`mradermacher/Llama-3.2-1B-Instruct-abliterated-GGUF`](https://huggingface.co/mradermacher/Llama-3.2-1B-Instruct-abliterated-GGUF) |
-| `Qwen2.5-1.5B-Instruct-abliterated.Q4_K_M.gguf` | 940 MB | [`mradermacher/Qwen2.5-1.5B-Instruct-abliterated-GGUF`](https://huggingface.co/mradermacher/Qwen2.5-1.5B-Instruct-abliterated-GGUF) |
-| `SmolLM2-1.7B-Instruct-abliterated.Q4_K_M.gguf` | 1007 MB | [`mradermacher/SmolLM2-1.7B-Instruct-abliterated-GGUF`](https://huggingface.co/mradermacher/SmolLM2-1.7B-Instruct-abliterated-GGUF) |
+| File | Approx. Size | Category | Source |
+| --- | :---: | :---: | --- |
+| `gemma-3-4b-it-Q4_K_M.gguf` | 2.49 GB | general | [`unsloth/gemma-3-4b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-4b-it-GGUF) |
+| `Mistral-7B-Instruct-v0.3-Q4_K_M.gguf` | 4.37 GB | general | [`bartowski/Mistral-7B-Instruct-v0.3-GGUF`](https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF) |
+| `Qwen2.5-7B-Instruct-Q4_K_M.gguf` | 4.68 GB | general | [`bartowski/Qwen2.5-7B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF) |
+| `Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf` | 4.68 GB | coding | [`bartowski/Qwen2.5-Coder-7B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF) |
+| `Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf` | 4.92 GB | general | [`bartowski/Meta-Llama-3.1-8B-Instruct-GGUF`](https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF) |
+
+### `16GB` Tier *(Workstations with ≥16 GB VRAM or ≥24 GB RAM)*
+
+| File | Approx. Size | Category | Source |
+| --- | :---: | :---: | --- |
+| `gemma-3-12b-it-Q4_K_M.gguf` | 7.30 GB | general | [`unsloth/gemma-3-12b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-12b-it-GGUF) |
+| `Mistral-Nemo-Instruct-2407-Q4_K_M.gguf` | 7.48 GB | general | [`bartowski/Mistral-Nemo-Instruct-2407-GGUF`](https://huggingface.co/bartowski/Mistral-Nemo-Instruct-2407-GGUF) |
+| `Qwen2.5-14B-Instruct-Q4_K_M.gguf` | 8.99 GB | general | [`bartowski/Qwen2.5-14B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF) |
+| `Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf` | 8.99 GB | coding | [`bartowski/Qwen2.5-Coder-14B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-Coder-14B-Instruct-GGUF) |
+
+## 5-Prompt Multi-Model Benchmark Suite (`model_benchmark.py`)
+
+Compare multiple models side-by-side on **5 standardized evaluation prompts** and generate a single organized `.txt` report (`benchmark_report_YYYY-MM-DD_HHmmss.txt`, ignored by git) with a **ready-to-paste ChatGPT grading prompt** at the top:
+
+1. **Programação (Python)** — log parser function, error handling, sorting & test case
+2. **Redação (Somente Texto)** — 3 paragraphs of clean continuous Portuguese prose (strictly no lists/Markdown/code)
+3. **Raciocínio Lógico e Matemática** — step-by-step electrical math + 3-box logic puzzle
+4. **Extração Estruturada & JSON** — 3-bullet summary + strictly valid JSON array
+5. **Explicação Técnica Didática** — CPU vs iGPU vs dGPU + KV cache
+
+Run via the TUI (**`▾ Bench [F6]` → `5-Prompt Model Benchmark`** or **`/bench-models`**) or directly from CLI:
+
+```powershell
+python model_benchmark.py --models qwen.gguf,Llama-3.2-1B-Instruct-Q4_K_M.gguf,Qwen2.5-1.5B-Instruct-Q4_K_M.gguf
+```
+
+Missing compatible models are downloaded automatically unless `--no-download` is passed.
 
 ---
 
@@ -272,15 +313,15 @@ All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf`
 ### Responsive TUI Keybindings & Dropdown Menus (`tui.py`)
 | Key | Action |
 | :---: | --- |
-| `F2` | Open **Model** dropdown (all `.gguf` files + Full Model Table) |
+| `F2` | Open **Model** dropdown (`4GB / 8GB / 16GB` tiers, hardware gating, HF trending search) |
 | `F3` | Open **Compute** dropdown (`Auto`, `CPU`, `Hybrid`, `GPU Full`, Benchmark) |
 | `F4` | Open **Context** dropdown (`1024`, `2048`, `4096`, `8192`, `16384` tokens — live restart) |
 | `F5` | Open **Config** dropdown (Temperature, Interface, Web UI toggle, Auto-Compact, `/mem`, `/clear`, `/save`) |
-| `F6` | Open **Web/API** dropdown (Open Browser, Test API, Examples, Stats) |
+| `F6` | Open **Bench** dropdown (**5-Prompt Model Benchmark → `.txt`** & Hardware Benchmark) |
+| `F7` | Open **API** dropdown (Open Browser, Test API, Examples, Stats) |
+| `F8` | Show **Temporary Session Memory** (`/mem`) |
 | `←` / `→` | Switch between top dropdown menus while open |
 | `Esc` | Close active dropdown and return focus to prompt |
-| `F7` | Show **Temporary Session Memory** (`/mem`) |
-| `F8` | Run **`benchmark-hardware.ps1`** and reload `hardware_profile.json` |
 | `Ctrl+L` | Clear chat history & temporary memory |
 | `Ctrl+Q` | Stop `llama-server.exe` and quit |
 
@@ -303,6 +344,8 @@ All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf`
 | Command | Action |
 | --- | --- |
 | `/help` | Show the list of in-chat commands |
+| `/hf [query]` | Search trending GGUF models live from Hugging Face *(TUI)* |
+| `/bench-models` | Open the 5-prompt multi-model benchmark suite *(TUI)* |
 | `/config` | Open the **Config** dropdown menu *(TUI)* |
 | `/ctx [size]` | Open **Context** dropdown or set context window (`512–131072`) with live restart *(TUI)* |
 | `/web` | Open the Web Browser UI (`http://127.0.0.1:<port>`) in your default browser |
