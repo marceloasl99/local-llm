@@ -6,7 +6,9 @@ runtime-cpu/
 runtime-gpu/
 runtime-cuda/
 runtime-vulkan/
+runtime-metal/
 *.zip
+*.tar.gz
 
 # Local hardware profile, benchmark reports & personal overrides
 hardware_profile.json

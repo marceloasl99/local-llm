@@ -1,6 +1,6 @@
 # local-llm
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white)](#requirements)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%26%20macOS-0078D4?logo=apple&logoColor=white)](#requirements)
 [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)](#requirements)
 [![Backend](https://img.shields.io/badge/Backend-llama.cpp%20%7C%20Vulkan%20%7C%20CPU-orange)](#gpu-acceleration-vulkan--cuda)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -14,6 +14,7 @@ A lightweight Windows terminal launcher for running local `.gguf` language model
   <a href="#screenshots">Screenshots</a> •
   <a href="#web-browser-ui--local-api">Browser &amp; Local API</a> •
   <a href="#quick-start">Quick Start</a> •
+  <a href="#macos-support-macos">macOS</a> •
   <a href="#hardware-benchmark-cpu-vs-hybrid-vs-integrated-gpu">Benchmark</a> •
   <a href="#model-catalog">Models</a> •
   <a href="#configuration">Configuration</a> •
@@ -418,6 +419,23 @@ flowchart TD
     I -->|"/exit"| K["Stop server, clean *_<port>.tmp & print summary"]
     S -->|"[Q]"| K
 ```
+
+---
+
+## macOS Support (`/macos/`)
+
+A dedicated macOS port lives in [`macos/`](macos/) with native **Apple Silicon Metal GPU (`MTL0`) + Unified Memory** support (`M1–M4`) and **Homebrew** support for Intel Macs (`x86_64`). It reuses the exact same `models_catalog.json`, responsive Textual TUI (`tui.py`), and 5-prompt model benchmark (`model_benchmark.py`):
+
+```bash
+cd macos
+chmod +x *.sh
+./download-runtime.sh      # Metal binary on arm64, Homebrew on Intel
+./download-models.sh       # Auto-filtered by Mac RAM / Unified Memory
+./benchmark-hardware.sh    # Metal GPU vs CPU vs Hybrid (AC/Battery aware)
+./run.sh                   # Launches TUI (or classic fallback with --classic)
+```
+
+See [`macos/README.md`](macos/README.md) for Unified Memory tier tables, optional TUI setup, and troubleshooting.
 
 ---
 

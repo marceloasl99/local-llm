@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -17,9 +18,17 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-BASE_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(os.environ.get("LOCAL_LLM_DIR") or SCRIPT_DIR).resolve()
 CATALOG_PATH = BASE_DIR / "models_catalog.json"
 CUSTOM_PROMPTS_PATH = BASE_DIR / "benchmark_prompts.json"
+
+
+def _resolve_shared_file(base_dir: Path, filename: str) -> Path:
+    local = base_dir / filename
+    if local.is_file():
+        return local
+    return SCRIPT_DIR / filename
 
 RX_UNCENSORED = re.compile(r"abliterated|uncensored|dolphin|heretic|dark|evil", re.IGNORECASE)
 RX_THINK = re.compile(r"(?s)</think>\s*(.+)$")
@@ -88,7 +97,7 @@ DEFAULT_BENCHMARK_PROMPTS: list[dict[str, str]] = [
 
 
 def load_benchmark_prompts(base_dir: Path = BASE_DIR) -> list[dict[str, str]]:
-    custom = base_dir / "benchmark_prompts.json"
+    custom = _resolve_shared_file(base_dir, "benchmark_prompts.json")
     if custom.is_file():
         try:
             data = json.loads(custom.read_text(encoding="utf-8"))
@@ -102,7 +111,7 @@ def load_benchmark_prompts(base_dir: Path = BASE_DIR) -> list[dict[str, str]]:
 def load_catalog(base_dir: Path = BASE_DIR) -> list[dict[str, Any]]:
     models: list[dict[str, Any]] = []
     seen: set[str] = set()
-    cat_path = base_dir / "models_catalog.json"
+    cat_path = _resolve_shared_file(base_dir, "models_catalog.json")
 
     if cat_path.is_file():
         try:
@@ -189,6 +198,10 @@ def check_model_compatibility(
     total_ram = float(hw.get("total_ram_gb") or 0.0)
     gpu_type = str(hw.get("gpu_type") or "none").lower()
 
+    if gpu_type == "apple_silicon":
+        unified_vram = max(gpu_vram_gb, round(total_ram * 0.75, 1))
+        if unified_vram >= min_vram:
+            return True, f"OK ({tier}, {unified_vram:.1f}GB Metal Unified)"
     if gpu_type == "discrete" and gpu_vram_gb >= min_vram:
         return True, f"OK ({tier}, {gpu_vram_gb:.1f}GB VRAM)"
     if total_ram >= min_ram:
@@ -257,12 +270,17 @@ def download_model_file(
     if progress_cb:
         progress_cb(f"[DOWN] Downloading {model['file']} (~{model.get('approx_mb', 0)} MB) from {model.get('source')}...")
 
+    curl_bin = "curl.exe" if os.name == "nt" else "curl"
+    run_kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     res = subprocess.run(
-        ["curl.exe", "-sS", "-L", "--fail", "--retry", "3", "-C", "-", "-o", str(dest), str(url)],
-        capture_output=True,
-        text=True,
-        errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        [curl_bin, "-sS", "-L", "--fail", "--retry", "3", "-C", "-", "-o", str(dest), str(url)],
+        **run_kwargs,
     )
     if res.returncode != 0 or not dest.is_file() or dest.stat().st_size <= 10 * 1024 * 1024:
         raise RuntimeError(f"Download failed for {model['file']} (exit {res.returncode}): {res.stderr.strip()}")
@@ -280,6 +298,23 @@ def _find_free_port(start_port: int) -> int:
         except OSError:
             return p
     raise RuntimeError(f"No free port found near {start_port}.")
+
+
+def find_default_server_exe(base_dir: Path = BASE_DIR) -> Path | None:
+    exe_name = "llama-server.exe" if os.name == "nt" else "llama-server"
+    search_roots = [base_dir]
+    if SCRIPT_DIR != base_dir:
+        search_roots.append(SCRIPT_DIR)
+    for root in search_roots:
+        for folder in ("runtime-metal", "runtime-cuda", "runtime-vulkan", "runtime-gpu", "runtime-cpu"):
+            cand = root / folder / exe_name
+            if cand.is_file():
+                return cand
+    if os.name != "nt":
+        found = shutil.which("llama-server")
+        if found:
+            return Path(found)
+    return None
 
 
 def _strip_think(text: str) -> str:
@@ -313,16 +348,11 @@ def run_multi_model_benchmark(
             progress_cb(msg)
 
     if server_exe is None:
-        for cand in (
-            base_dir / "runtime-cpu" / "llama-server.exe",
-            base_dir / "runtime-vulkan" / "llama-server.exe",
-            base_dir / "runtime-cuda" / "llama-server.exe",
-        ):
-            if cand.is_file():
-                server_exe = cand
-                break
+        server_exe = find_default_server_exe(base_dir)
     if server_exe is None or not server_exe.is_file():
-        raise RuntimeError("llama-server.exe not found. Run download-runtime.ps1 first.")
+        hint = "./download-runtime.sh" if sys.platform == "darwin" else "download-runtime.ps1"
+        exe_label = "llama-server" if os.name != "nt" else "llama-server.exe"
+        raise RuntimeError(f"{exe_label} not found. Run {hint} first.")
 
     catalog = {m["file"].lower(): m for m in load_catalog(base_dir)}
     eval_prompts = prompts or load_benchmark_prompts(base_dir)

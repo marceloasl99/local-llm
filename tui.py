@@ -10,7 +10,9 @@ import gzip
 import http.client
 import json
 import os
+import platform
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -34,9 +36,14 @@ from textual.widgets.selection_list import Selection
 
 import model_benchmark as mb
 
-BASE_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(os.environ.get("LOCAL_LLM_DIR") or SCRIPT_DIR).resolve()
 PROFILE_PATH = BASE_DIR / "hardware_profile.json"
-BENCH_SCRIPT = BASE_DIR / "benchmark-hardware.ps1"
+BENCH_SCRIPT = BASE_DIR / ("benchmark-hardware.sh" if sys.platform == "darwin" else "benchmark-hardware.ps1")
+
+
+def _runtime_script_name() -> str:
+    return "./download-runtime.sh" if sys.platform == "darwin" else "download-runtime.ps1"
 
 CURATED_MODELS: list[dict[str, str]] = [
     # Standard (censored / aligned)
@@ -60,7 +67,7 @@ RX_TEMPO = re.compile(
 )
 RX_UNCENSORED = re.compile(r"abliterated|uncensored|dolphin|heretic|dark|evil", re.IGNORECASE)
 RX_DISCRETE_GPU = re.compile(r"NVIDIA|Radeon\s+RX|Intel.*Arc", re.IGNORECASE)
-RX_COMPUTE_DEV = re.compile(r"^\s+(CUDA|ROCm|Vulkan|Metal|SYCL|OpenCL|HIP|RPC|KOMPUTE)\d*:\s+.+", re.IGNORECASE)
+RX_COMPUTE_DEV = re.compile(r"^\s+(CUDA|ROCm|Vulkan|Metal|MTL|SYCL|OpenCL|HIP|RPC|KOMPUTE)\d*:\s+.+", re.IGNORECASE)
 
 
 def _env_int(name: str, default: int, min_v: int, max_v: int) -> int:
@@ -207,6 +214,62 @@ def detect_hardware() -> dict[str, Any]:
                     gpu_type = "discrete" if discrete else "integrated"
         except Exception:
             pass
+    elif sys.platform == "darwin":
+        def _run_out(cmd: list[str], timeout: int = 5) -> str:
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, errors="replace")
+                return res.stdout.strip() if res.returncode == 0 else ""
+            except Exception:
+                return ""
+
+        brand = _run_out(["sysctl", "-n", "machdep.cpu.brand_string"])
+        if brand:
+            cpu_name = brand
+        p_raw = _run_out(["sysctl", "-n", "hw.physicalcpu"])
+        if p_raw.isdigit():
+            physical = max(1, int(p_raw))
+        l_raw = _run_out(["sysctl", "-n", "hw.logicalcpu"])
+        if l_raw.isdigit():
+            logical = max(1, int(l_raw))
+        mem_raw = _run_out(["sysctl", "-n", "hw.memsize"])
+        if mem_raw.isdigit():
+            total_ram_gb = round(int(mem_raw) / (1024**3), 1)
+
+        vm_out = _run_out(["vm_stat"])
+        if vm_out:
+            try:
+                ps_match = re.search(r"page size of (\d+) bytes", vm_out)
+                page_size = int(ps_match.group(1)) if ps_match else 4096
+                free_pages = 0
+                for key in ("Pages free", "Pages inactive", "Pages speculative"):
+                    m = re.search(rf"{re.escape(key)}:\s+(\d+)\.", vm_out)
+                    if m:
+                        free_pages += int(m.group(1))
+                if free_pages > 0:
+                    free_ram_gb = round((free_pages * page_size) / (1024**3), 1)
+            except Exception:
+                pass
+
+        display_models: list[str] = []
+        sp_out = _run_out(["system_profiler", "SPDisplaysDataType", "-json"], timeout=6)
+        if sp_out:
+            try:
+                sp_data = json.loads(sp_out)
+                for item in sp_data.get("SPDisplaysDataType") or []:
+                    model = str(item.get("sppci_model") or item.get("_name") or "").strip()
+                    if model:
+                        display_models.append(model)
+            except Exception:
+                pass
+
+        arch = platform.machine().lower()
+        if arch == "arm64":
+            gpu_type = "apple_silicon"
+            gpu_name = display_models[0] if display_models else f"{cpu_name} Metal"
+        elif display_models:
+            discrete = [g for g in display_models if RX_DISCRETE_GPU.search(g)]
+            gpu_name = discrete[0] if discrete else display_models[0]
+            gpu_type = "discrete" if discrete else "integrated"
 
     return {
         "cpu_name": cpu_name,
@@ -220,18 +283,20 @@ def detect_hardware() -> dict[str, Any]:
 
 
 def detect_runtimes() -> dict[str, Any]:
-    cpu_exe = BASE_DIR / "runtime-cpu" / "llama-server.exe"
+    exe_name = "llama-server.exe" if os.name == "nt" else "llama-server"
+    cpu_exe: Path | None = BASE_DIR / "runtime-cpu" / exe_name
     has_cpu = cpu_exe.is_file()
     gpu_exe: Path | None = None
     gpu_backend: str | None = None
     gpu_devices: list[str] = []
 
     for folder, backend in (
+        ("runtime-metal", "Metal"),
         ("runtime-cuda", "CUDA"),
         ("runtime-vulkan", "Vulkan"),
         ("runtime-gpu", "GPU"),
     ):
-        cand = BASE_DIR / folder / "llama-server.exe"
+        cand = BASE_DIR / folder / exe_name
         if cand.is_file():
             devs = _query_server_gpu_devices(cand)
             if devs:
@@ -239,6 +304,21 @@ def detect_runtimes() -> dict[str, Any]:
                 gpu_backend = backend
                 gpu_devices = devs
                 break
+            if sys.platform == "darwin" and folder == "runtime-metal" and not has_cpu:
+                cpu_exe = cand
+                has_cpu = True
+
+    if os.name != "nt" and gpu_exe is None and not has_cpu:
+        found = shutil.which("llama-server")
+        if found:
+            brew_path = Path(found)
+            devs = _query_server_gpu_devices(brew_path)
+            if devs:
+                gpu_exe = brew_path
+                gpu_backend = "Metal" if sys.platform == "darwin" else "GPU"
+                gpu_devices = devs
+            cpu_exe = brew_path
+            has_cpu = True
 
     rt_names: list[str] = []
     if has_cpu:
@@ -275,10 +355,13 @@ def load_hardware_profile(cpu_name: str) -> dict[str, Any] | None:
 def resolve_system_prompt() -> tuple[str, str]:
     sys_prompt = BASE_DIR / "system_prompt.md"
     mem_prompt = BASE_DIR / "memoria.md"
+    shared_mem = SCRIPT_DIR / "memoria.md"
     if sys_prompt.is_file():
         return sys_prompt.read_text(encoding="utf-8").strip(), "system_prompt.md"
     if mem_prompt.is_file():
         return mem_prompt.read_text(encoding="utf-8").strip(), "memoria.md"
+    if shared_mem.is_file():
+        return shared_mem.read_text(encoding="utf-8").strip(), "memoria.md"
     return "Respond clearly, objectively, and concisely. Do not output internal reasoning.", "built-in default"
 
 
@@ -744,6 +827,8 @@ class LocalLLMTui(App[None]):
             if pm == "cpu":
                 return ComputePlan(cpu_fallback, "CPU", 0, "CPU", "benchmarked")
 
+        if self.hw["gpu_type"] == "apple_silicon" and gpu_exe:
+            return ComputePlan(gpu_exe, gpu_be, 99, f"GPU {gpu_be}", "auto-Metal")
         if self.hw["gpu_type"] == "discrete" and gpu_exe:
             return ComputePlan(gpu_exe, gpu_be, 99, f"GPU {gpu_be}", "auto-dGPU")
         src = "auto-iGPU" if self.hw["gpu_type"] == "integrated" else "auto-CPU"
@@ -1100,7 +1185,8 @@ class LocalLLMTui(App[None]):
             return
         plan = self.resolve_compute_plan()
         if not plan.exe or not plan.exe.is_file():
-            self.notify("No llama-server.exe runtime found. Run download-runtime.ps1.", severity="error")
+            exe_label = "llama-server" if os.name != "nt" else "llama-server.exe"
+            self.notify(f"No {exe_label} runtime found. Run {_runtime_script_name()}.", severity="error")
             return
 
         self._preserve_notes_on_restart = preserve_notes
@@ -2168,7 +2254,7 @@ class LocalLLMTui(App[None]):
 
     def _set_compute_mode(self, mode: str, restart_if_active: bool = False) -> None:
         if mode in ("hybrid", "gpu") and not self.runtimes["gpu_exe"]:
-            self.notify("No GPU runtime installed. Run download-runtime.ps1.", severity="warning")
+            self.notify(f"No GPU runtime installed. Run {_runtime_script_name()}.", severity="warning")
             return
         prev_plan = self.active_plan
         self.compute_mode = mode
@@ -2271,25 +2357,33 @@ class LocalLLMTui(App[None]):
         self.call_from_thread(self._append_widget, "\n".join(results), "chat-box")
 
     def action_run_benchmark(self) -> None:
-        if not BENCH_SCRIPT.is_file():
-            self.notify("benchmark-hardware.ps1 not found.", severity="error")
+        bench_script = BENCH_SCRIPT
+        if not bench_script.is_file() and sys.platform == "darwin":
+            alt = SCRIPT_DIR / "macos" / "benchmark-hardware.sh"
+            if alt.is_file():
+                bench_script = alt
+        if not bench_script.is_file():
+            self.notify(f"{BENCH_SCRIPT.name} not found.", severity="error")
             return
         if self.busy:
             self.notify("Wait for the current operation to finish.", severity="warning")
             return
         with self.suspend():
-            subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(BENCH_SCRIPT),
-                    "-Ctx",
-                    str(self.ctx_size),
-                ]
-            )
+            if sys.platform == "darwin":
+                subprocess.run(["bash", str(bench_script), "--ctx", str(self.ctx_size)])
+            else:
+                subprocess.run(
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(bench_script),
+                        "-Ctx",
+                        str(self.ctx_size),
+                    ]
+                )
             input("\nPress Enter to return to TUI...")
         self.hw_profile = load_hardware_profile(self.hw["cpu_name"])
         self._apply_auto_threads()
