@@ -76,6 +76,16 @@ $defaultTemp    = Get-EnvDouble -Name "LLM_TEMP" -Default 0.6 -Min 0.0 -Max 2.0
 $verboseLogs    = ($env:LLM_VERBOSE -eq "1")
 $explicitNgl    = -not [string]::IsNullOrWhiteSpace($env:LLM_GPU_LAYERS)
 $envGpuLayers   = Get-EnvInt -Name "LLM_GPU_LAYERS" -Default 0 -Min 0 -Max 999
+$serverHost     = if (-not [string]::IsNullOrWhiteSpace($env:LLM_HOST)) { $env:LLM_HOST.Trim() } else { "127.0.0.1" }
+$apiKey         = if (-not [string]::IsNullOrWhiteSpace($env:LLM_API_KEY)) { $env:LLM_API_KEY.Trim() } else { $null }
+$slots          = Get-EnvInt -Name "LLM_SLOTS" -Default 1 -Min 1 -Max 8
+$disableUi      = ($env:LLM_NO_UI -eq "1")
+$displayHost    = if ($serverHost -eq "0.0.0.0") { "127.0.0.1" } else { $serverHost }
+$interfaceMode  = if (-not [string]::IsNullOrWhiteSpace($env:LLM_INTERFACE) -and $env:LLM_INTERFACE.ToLowerInvariant() -in @("server","api","web")) {
+    "server"
+} else {
+    "terminal"
+}
 
 # Dual runtime detection helper (supports live reload after [R])
 $cpuRuntimeExe  = Join-Path $baseDir "runtime-cpu\llama-server.exe"
@@ -445,9 +455,131 @@ function Show-ComputeModeBar {
     Write-Host "[B] Benchmark" -ForegroundColor Cyan
 }
 
+function Show-InterfaceModeBar {
+    param([string]$CurrentInterface)
+    $items = @(
+        @{ Key = "terminal"; Text = "[T] Terminal + Web/API" },
+        @{ Key = "server";   Text = "[W] Web Browser + Local API Server" }
+    )
+    Write-Host "  Interface: " -NoNewline -ForegroundColor Gray
+    foreach ($it in $items) {
+        if ($CurrentInterface -eq $it.Key) {
+            Write-Host ("*" + $it.Text) -NoNewline -ForegroundColor Yellow
+        } else {
+            Write-Host (" " + $it.Text) -NoNewline -ForegroundColor White
+        }
+        Write-Host "    " -NoNewline
+    }
+    Write-Host ""
+}
+
+function Show-EndpointsBox {
+    param(
+        [string]$BaseUrl,
+        [string]$ModelName,
+        [bool]$HasUi,
+        [bool]$HasApiKey
+    )
+    $boxLine = "-" * 96
+    Write-Host $boxLine -ForegroundColor DarkCyan
+    if ($HasUi) {
+        Write-Host "  Web Browser UI : " -NoNewline -ForegroundColor Cyan
+        Write-Host $BaseUrl -NoNewline -ForegroundColor Green
+        Write-Host "  (click link, or use /web / [O] to open)" -ForegroundColor DarkGray
+    } else {
+        Write-Host "  Web Browser UI : (disabled via LLM_NO_UI=1)" -ForegroundColor DarkGray
+    }
+    Write-Host "  Local API Chat : " -NoNewline -ForegroundColor Cyan
+    Write-Host "$BaseUrl/v1/chat/completions" -NoNewline -ForegroundColor White
+    Write-Host "  (OpenAI-compatible)" -ForegroundColor DarkGray
+    Write-Host ("  Local API Base : {0}/v1  |  Models: /v1/models  |  Health: /health" -f $BaseUrl) -ForegroundColor DarkCyan
+    if ($HasApiKey) {
+        Write-Host "  Auth Header    : Authorization: Bearer <LLM_API_KEY>" -ForegroundColor Yellow
+    }
+    Write-Host $boxLine -ForegroundColor DarkCyan
+}
+
+function Show-ApiExamples {
+    param(
+        [string]$BaseUrl,
+        [string]$ModelName,
+        [bool]$HasApiKey
+    )
+    $authCurl = if ($HasApiKey) { " -H `"Authorization: Bearer `$LLM_API_KEY`"" } else { "" }
+    $authPy   = if ($HasApiKey) { "os.environ[`"LLM_API_KEY`"]" } else { "`"not-needed`"" }
+    Write-Host "--- Local API Examples (OpenAI-compatible) ---" -ForegroundColor Cyan
+    Write-Host "  [curl]" -ForegroundColor Yellow
+    Write-Host ("    curl {0}/v1/chat/completions -H `"Content-Type: application/json`"{1} -d `"{{\`"model\`":\`"{2}\`",\`"messages\`":[{{\`"role\`":\`"user\`",\`"content\`":\`"Hello!\`"}}]}}`"" -f $BaseUrl, $authCurl, $ModelName) -ForegroundColor Gray
+    Write-Host "  [PowerShell]" -ForegroundColor Yellow
+    $psHdr = if ($HasApiKey) { "@{ `"Authorization`" = `"Bearer `$env:LLM_API_KEY`" }" } else { "@{}" }
+    Write-Host ("    `$b = @{{ model = `"{0}`"; messages = @(@{{ role = `"user`"; content = `"Hello!`" }}) }} | ConvertTo-Json -Depth 5" -f $ModelName) -ForegroundColor Gray
+    Write-Host ("    Invoke-RestMethod `"{0}/v1/chat/completions`" -Method POST -ContentType `"application/json`" -Headers {1} -Body `$b" -f $BaseUrl, $psHdr) -ForegroundColor Gray
+    Write-Host "  [Python (openai SDK)]" -ForegroundColor Yellow
+    Write-Host ("    from openai import OpenAI; c = OpenAI(base_url=`"{0}/v1`", api_key={1})" -f $BaseUrl, $authPy) -ForegroundColor Gray
+    Write-Host ("    print(c.chat.completions.create(model=`"{0}`", messages=[{{`"role`":`"user`",`"content`":`"Hello!`"}}]).choices[0].message.content)" -f $ModelName) -ForegroundColor Gray
+}
+
+function Test-LocalApi {
+    param([string]$BaseUrl, [string]$ApiKey)
+    Write-Host "--- Testing Local API & Web UI ---" -ForegroundColor Cyan
+    $wc = $null
+    try {
+        $wc = [Net.WebClient]::new()
+        $wc.Encoding = [Text.Encoding]::UTF8
+        if ($ApiKey) { $wc.Headers["Authorization"] = "Bearer $ApiKey" }
+
+        # 1. GET / (Web UI — llama-server serves gzipped HTML)
+        try {
+            $uiReq = [Net.HttpWebRequest]::Create("$BaseUrl/")
+            $uiReq.Method = "GET"
+            $uiReq.Timeout = 5000
+            $uiReq.AutomaticDecompression = [Net.DecompressionMethods]::GZip -bor [Net.DecompressionMethods]::Deflate
+            if ($ApiKey) { $uiReq.Headers["Authorization"] = "Bearer $ApiKey" }
+            $uiResp = $uiReq.GetResponse()
+            $uiSr = [IO.StreamReader]::new($uiResp.GetResponseStream(), [Text.Encoding]::UTF8)
+            $uiHtml = $uiSr.ReadToEnd()
+            $uiSr.Dispose(); $uiResp.Dispose()
+            $uiOk = if ($uiHtml -match '(?i)<html|<!doctype') { "200 OK (HTML)" } else { "200 OK" }
+            Write-Host ("  GET  /                     -> {0}" -f $uiOk) -ForegroundColor Green
+        } catch {
+            Write-Host ("  GET  /                     -> {0}" -f $_.Exception.Message) -ForegroundColor Yellow
+        }
+
+        # 2. GET /v1/models
+        $modelsJson = $wc.DownloadString("$BaseUrl/v1/models")
+        $modelsObj  = $modelsJson | ConvertFrom-Json
+        $firstId = if ($modelsObj.data -and $modelsObj.data.Count -gt 0) { [string]$modelsObj.data[0].id } else { "n/a" }
+        Write-Host ("  GET  /v1/models            -> 200 OK (model: {0})" -f $firstId) -ForegroundColor Green
+
+        # 3. POST /v1/chat/completions
+        $wc.Headers["Content-Type"] = "application/json; charset=utf-8"
+        $payload = @{
+            messages    = @(@{ role = "user"; content = "Reply with OK." })
+            max_tokens  = 12
+            temperature = 0.0
+            stream      = $false
+        } | ConvertTo-Json -Depth 5 -Compress
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $chatJson = $wc.UploadString("$BaseUrl/v1/chat/completions", "POST", $payload)
+        $sw.Stop()
+        $chatObj = $chatJson | ConvertFrom-Json
+        $reply = ([string]$chatObj.choices[0].message.content -replace '\s+', ' ').Trim()
+        $pTps = if ($chatObj.timings -and $chatObj.timings.prompt_per_second) { ([double]$chatObj.timings.prompt_per_second).ToString("0.0", $inv) } else { "n/a" }
+        $gTps = if ($chatObj.timings -and $chatObj.timings.predicted_per_second) { ([double]$chatObj.timings.predicted_per_second).ToString("0.0", $inv) } else { "n/a" }
+        Write-Host ("  POST /v1/chat/completions  -> 200 OK ({0}s | prompt {1} t/s | gen {2} t/s)" -f $sw.Elapsed.TotalSeconds.ToString("0.00", $inv), $pTps, $gTps) -ForegroundColor Green
+        Write-Host ("  Reply: {0}" -f $reply) -ForegroundColor White
+    } catch {
+        Write-Host ("  API Test FAILED: {0}" -f $_.Exception.Message) -ForegroundColor Red
+    } finally {
+        if ($wc) { $wc.Dispose() }
+    }
+}
+
 function Show-Help {
     Write-Host "--- In-Chat Commands ---" -ForegroundColor Cyan
     Write-Host "  /help              Show this command list" -ForegroundColor Gray
+    Write-Host "  /web               Open the Web Browser UI in your default browser" -ForegroundColor Gray
+    Write-Host "  /api               Show Local OpenAI-compatible API URLs and code examples" -ForegroundColor Gray
     Write-Host "  /mem               Show temporary session memory and window usage" -ForegroundColor Gray
     Write-Host "  /mem <fact>        Pin a fact to temporary session memory" -ForegroundColor Gray
     Write-Host "  /mem del <n>       Remove pinned note #n" -ForegroundColor Gray
@@ -465,12 +597,14 @@ function Invoke-ChatStream {
         [string]$Url,
         [string]$JsonBody,
         [Diagnostics.Stopwatch]$Stopwatch,
-        [DateTime]$StartTime
+        [DateTime]$StartTime,
+        [string]$ApiKey
     )
 
     $req = [Net.HttpWebRequest]::Create($Url)
     $req.Method = "POST"
     $req.ContentType = "application/json; charset=utf-8"
+    if ($ApiKey) { $req.Headers["Authorization"] = "Bearer $ApiKey" }
     $req.KeepAlive = $true
     $req.Timeout = 300000
     $req.ReadWriteTimeout = 300000
@@ -585,16 +719,21 @@ function Invoke-ChatStream {
     }
 }
 
-# Support CLI flag: run.bat --bench / run.bat -b
-if (-not [string]::IsNullOrWhiteSpace($env:LLM_CLI_ARGS) -and $env:LLM_CLI_ARGS -match '(^|\s)(--bench|-b)(\s|$)') {
-    if (Test-Path -LiteralPath $benchScript) {
-        Write-Host ""
-        & $benchScript -Ctx $ctxSize
-        $hwProfile = Load-HardwareProfile
-        Apply-AutoThreads
-        Write-Host ""
-    } else {
-        Write-Host "benchmark-hardware.ps1 not found." -ForegroundColor Red
+# Support CLI flags: --bench / -b, --server / --api / --web
+if (-not [string]::IsNullOrWhiteSpace($env:LLM_CLI_ARGS)) {
+    if ($env:LLM_CLI_ARGS -match '(^|\s)(--server|--api|--web)(\s|$)') {
+        $interfaceMode = "server"
+    }
+    if ($env:LLM_CLI_ARGS -match '(^|\s)(--bench|-b)(\s|$)') {
+        if (Test-Path -LiteralPath $benchScript) {
+            Write-Host ""
+            & $benchScript -Ctx $ctxSize
+            $hwProfile = Load-HardwareProfile
+            Apply-AutoThreads
+            Write-Host ""
+        } else {
+            Write-Host "benchmark-hardware.ps1 not found." -ForegroundColor Red
+        }
     }
 }
 
@@ -631,6 +770,7 @@ while (-not $exitApp) {
         Write-Host ("       Active: {0} ({1})  |  Models: {2}/{3} installed" -f $plan.Label, $modeBadge, $installedCount, $modelos.Count) -ForegroundColor DarkCyan
         Write-Host $dash -ForegroundColor DarkCyan
         Show-ComputeModeBar -CurrentMode $computeMode -AutoPlan $autoPlan
+        Show-InterfaceModeBar -CurrentInterface $interfaceMode
         Write-Host $sep -ForegroundColor Cyan
 
         if (-not $hwProfile) {
@@ -646,12 +786,14 @@ while (-not $exitApp) {
         Write-Host $sep -ForegroundColor Cyan
         Write-Host ""
 
-        $choice = Read-Host "Select model (1-$($modelos.Count)) or action (A/C/H/G, B, D, R, 0)"
+        $choice = Read-Host "Select model (1-$($modelos.Count)) or action (A/C/H/G, T/W, B, D, R, 0)"
         if ($null -eq $choice) { $exitApp = $true; break }
         $cTrim = $choice.Trim()
         $cUp   = $cTrim.ToUpperInvariant()
 
         if ($cUp -eq "0") { $exitApp = $true; break }
+        if ($cUp -eq "T") { $interfaceMode = "terminal"; continue }
+        if ($cUp -eq "W") { $interfaceMode = "server"; continue }
         if ($cUp -eq "A") { $computeMode = "auto"; continue }
         if ($cUp -eq "C") { $computeMode = "cpu"; continue }
         if ($cUp -eq "H") {
@@ -732,7 +874,7 @@ while (-not $exitApp) {
                 Start-Sleep -Seconds 2
             }
         } else {
-            Write-Host "Invalid option. Enter 1-$($modelos.Count), A/C/H/G, B, D, R, or 0." -ForegroundColor Yellow
+            Write-Host "Invalid option. Enter 1-$($modelos.Count), A/C/H/G, T/W, B, D, R, or 0." -ForegroundColor Yellow
             Start-Sleep -Seconds 1
         }
     }
@@ -766,7 +908,7 @@ while (-not $exitApp) {
             exit 1
         }
     }
-    $baseUrl     = "http://127.0.0.1:$port"
+    $baseUrl     = "http://${displayHost}:$port"
     $outLog      = Join-Path $baseDir "server_out_$port.tmp"
     $errLog      = Join-Path $baseDir "server_err_$port.tmp"
     $memTempPath = Join-Path $baseDir "memoria_sessao_$port.tmp"
@@ -836,20 +978,24 @@ while (-not $exitApp) {
     Write-Host ("=== Session started: {0} | Model: {1} [{2}] ===" -f $sessionStart.ToString("yyyy-MM-dd HH:mm:ss"), $modelName, $modelCensorship) -ForegroundColor Cyan
     Write-Host ("Starting llama-server ({0} | ctx: {1} | port: {2} | prompt: {3})..." -f $modeTxt, $ctxSize, $port, $promptSource) -ForegroundColor Yellow
 
+    $uiFlag = if ($disableUi) { "--no-ui" } else { "--ui" }
     $srvArgs = @(
         "-m", "`"$modelPath`"",
         "-c", "$ctxSize",
         "-t", "$threadsGen",
         "-tb", "$threadsBatch",
         "-ngl", "$gpuLayers",
-        "-np", "1",
-        "--no-ui",
+        "-np", "$slots",
+        $uiFlag,
         "--no-warmup",
         "--reasoning", "off",
         "--no-reasoning-preserve",
-        "--host", "127.0.0.1",
+        "--host", "$serverHost",
         "--port", "$port"
     )
+    if ($apiKey) {
+        $srvArgs += @("--api-key", $apiKey)
+    }
 
     try {
         $proc = Start-Process -FilePath $serverExe -ArgumentList $srvArgs -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
@@ -860,6 +1006,7 @@ while (-not $exitApp) {
 
         $healthWc = [Net.WebClient]::new()
         $healthWc.Encoding = [Text.Encoding]::UTF8
+        if ($apiKey) { $healthWc.Headers["Authorization"] = "Bearer $apiKey" }
 
         for ($i = 0; $i -lt 240; $i++) {
             if ($verboseLogs) {
@@ -896,24 +1043,72 @@ while (-not $exitApp) {
 
         Write-Host ""
         Write-Host ("[ Ready  | Load: {0} ({1} -> {2}) | Mode: {3} ({4}) | Temp: {5} ]" -f (Format-Duration -Ts $loadSw.Elapsed), $sessionStart.ToString("HH:mm:ss"), $loadEnd.ToString("HH:mm:ss"), $activePlan.Label, $activePlan.Source, $temperature.ToString("0.00", $inv)) -ForegroundColor Cyan
-        Write-Host ("Memory: auto-compact at {0}% ctx (file: {1})" -f [int]($ctxTrimPct * 100), $memTempFile) -ForegroundColor DarkCyan
-        Write-Host "Type /help for commands | /switch to change model | /exit to quit" -ForegroundColor Cyan
+        Show-EndpointsBox -BaseUrl $baseUrl -ModelName $modelName -HasUi (-not $disableUi) -HasApiKey ([bool]$apiKey)
 
-        while ($true) {
+        if ($interfaceMode -eq "server") {
+            Write-Host "Server mode active — leave this window open while using the browser or Local API." -ForegroundColor Yellow
             Write-Host ""
-            $userInput = Read-Host "You"
-            if ($null -eq $userInput -or $userInput -in @("/exit", "/quit", "/sair")) {
-                $exitApp = $true
-                break
+            Show-ApiExamples -BaseUrl $baseUrl -ModelName $modelName -HasApiKey ([bool]$apiKey)
+
+            while ($true) {
+                Write-Host ""
+                $srvAction = Read-Host "Server action ([O] Open Browser, [T] Test API, [C] Code Examples, [S] Switch, [Q] Quit)"
+                if ($null -eq $srvAction) { $exitApp = $true; break }
+                $sa = $srvAction.Trim().ToUpperInvariant()
+                if ($sa -in @("Q", "0", "/EXIT", "/QUIT", "/SAIR")) { $exitApp = $true; break }
+                if ($sa -in @("S", "/SWITCH")) { $switchModel = $true; break }
+                if ($sa -eq "O") {
+                    if ($disableUi) {
+                        Write-Host "Web UI is disabled (LLM_NO_UI=1)." -ForegroundColor Yellow
+                    } else {
+                        Start-Process $baseUrl
+                        Write-Host ("Opened {0} in your default browser." -f $baseUrl) -ForegroundColor Green
+                    }
+                    continue
+                }
+                if ($sa -eq "T") {
+                    Test-LocalApi -BaseUrl $baseUrl -ApiKey $apiKey
+                    continue
+                }
+                if ($sa -eq "C") {
+                    Show-ApiExamples -BaseUrl $baseUrl -ModelName $modelName -HasApiKey ([bool]$apiKey)
+                    continue
+                }
+                Write-Host "Enter O, T, C, S, or Q." -ForegroundColor Yellow
             }
-            if ($userInput -eq "/switch") {
-                $switchModel = $true
-                break
-            }
-            if ($userInput -eq "/help") {
-                Show-Help
-                continue
-            }
+        } else {
+            Write-Host ("Memory: auto-compact at {0}% ctx (file: {1})" -f [int]($ctxTrimPct * 100), $memTempFile) -ForegroundColor DarkCyan
+            Write-Host "Type /web to open browser | /api for API examples | /help for commands | /exit to quit" -ForegroundColor Cyan
+
+            while ($true) {
+                Write-Host ""
+                $userInput = Read-Host "You"
+                if ($null -eq $userInput -or $userInput -in @("/exit", "/quit", "/sair")) {
+                    $exitApp = $true
+                    break
+                }
+                if ($userInput -eq "/switch") {
+                    $switchModel = $true
+                    break
+                }
+                if ($userInput -in @("/web", "/browser", "/open")) {
+                    if ($disableUi) {
+                        Write-Host "Web UI is disabled (LLM_NO_UI=1)." -ForegroundColor Yellow
+                    } else {
+                        Start-Process $baseUrl
+                        Write-Host ("Opened {0} in your default browser." -f $baseUrl) -ForegroundColor Green
+                    }
+                    continue
+                }
+                if ($userInput -eq "/api") {
+                    Show-EndpointsBox -BaseUrl $baseUrl -ModelName $modelName -HasUi (-not $disableUi) -HasApiKey ([bool]$apiKey)
+                    Show-ApiExamples -BaseUrl $baseUrl -ModelName $modelName -HasApiKey ([bool]$apiKey)
+                    continue
+                }
+                if ($userInput -eq "/help") {
+                    Show-Help
+                    continue
+                }
             if ($userInput -eq "/clear") {
                 $fullHistory.Clear()
                 $pinnedNotes.Clear()
@@ -1060,7 +1255,7 @@ while (-not $exitApp) {
             $respSw    = [Diagnostics.Stopwatch]::StartNew()
 
             try {
-                $result = Invoke-ChatStream -Url "$baseUrl/v1/chat/completions" -JsonBody $body -Stopwatch $respSw -StartTime $respStart
+                $result = Invoke-ChatStream -Url "$baseUrl/v1/chat/completions" -JsonBody $body -Stopwatch $respSw -StartTime $respStart -ApiKey $apiKey
                 $respSw.Stop()
                 $respEnd = Get-Date
 
@@ -1155,6 +1350,7 @@ while (-not $exitApp) {
                     $messages.RemoveAt($messages.Count - 1)
                 }
             }
+        }
         }
     } finally {
         if ($healthWc) { $healthWc.Dispose() }

@@ -5,17 +5,17 @@
 [![Backend](https://img.shields.io/badge/Backend-llama.cpp%20%7C%20Vulkan%20%7C%20CPU-orange)](#gpu-acceleration-vulkan--cuda)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-A lightweight, zero-dependency Windows terminal launcher for running local `.gguf` language models powered by [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server.exe`). Designed especially for **low-end laptops and PCs with integrated GPUs**, it offers **100% automatic CPU core detection**, **dual CPU + Vulkan GPU runtime support**, a **battery-friendly ≤30s hardware benchmark** (`CPU` vs `Hybrid` vs `GPU`), **live SSE streaming**, and **KV-cache-friendly temporary session memory**.
+A lightweight, zero-dependency Windows terminal launcher for running local `.gguf` language models powered by [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama-server.exe`). Designed especially for **low-end laptops and PCs with integrated GPUs**, it offers **100% automatic CPU core detection**, **dual CPU + Vulkan GPU runtime support**, a **power-aware hardware benchmark** (`CPU` vs `Hybrid` vs `GPU`), **built-in Web Browser UI**, an **OpenAI-compatible Local API**, **live SSE streaming**, and **KV-cache-friendly temporary session memory**.
 
 ![local-llm Model Launcher Menu](docs/screenshots/menu.png)
 
 <p align="center">
   <a href="#key-features">Features</a> •
   <a href="#screenshots">Screenshots</a> •
+  <a href="#web-browser-ui--local-api">Browser &amp; Local API</a> •
   <a href="#quick-start">Quick Start</a> •
-  <a href="#hardware-benchmark-cpu-vs-hybrid-vs-integrated-gpu">GPU vs CPU Benchmark</a> •
+  <a href="#hardware-benchmark-cpu-vs-hybrid-vs-integrated-gpu">Benchmark</a> •
   <a href="#model-catalog">Models</a> •
-  <a href="#in-chat-commands">Commands</a> •
   <a href="#configuration">Configuration</a> •
   <a href="#architecture">Architecture</a>
 </p>
@@ -30,7 +30,8 @@ A lightweight, zero-dependency Windows terminal launcher for running local `.ggu
 - **One-Click Runtime & Model Installers**:
   - `download-runtime.ps1` fetches the latest Windows `llama.cpp` **Vulkan GPU** and/or **CPU** builds directly from GitHub Releases.
   - `download-models.ps1` downloads curated `Q4_K_M` models from Hugging Face with resumable `curl.exe` transfers.
-- **Instant-Launch Menu with Top Compute Bar**: Switch directly between **`[A]` Auto**, **`[C]` CPU**, **`[H]` Hybrid**, **`[G]` GPU**, and **`[B]` Benchmark** right at the top of the menu, or press `[D]` to download models and `[R]` to install/update runtimes.
+- **Instant-Launch Menu with Top Compute & Interface Bars**: Switch directly between **`[A]` Auto**, **`[C]` CPU**, **`[H]` Hybrid**, **`[G]` GPU**, **`[B]` Benchmark**, and **`[T]` Terminal / `[W]` Web Browser + Local API Server** right at the top of the menu, or press `[D]` to download models and `[R]` to install/update runtimes.
+- **Built-in Web Browser UI & OpenAI-Compatible Local API**: Always prints clickable URLs (`http://127.0.0.1:18080` for Llama Chat in your browser and `/v1/chat/completions` for local apps/scripts). Open the browser anytime with `/web` (or `[O]` in server mode) and test the API live with `[T]`.
 - **Organized Model Catalog + Auto-Discovery**: Groups models into **Standard (`censored`)** and **Uncensored (`uncensored`)** sections. Any extra `.gguf` file dropped into the folder is detected automatically.
 - **Live SSE Streaming with `<think>` Suppression**: Streams tokens live, tracks **TTFT** (*Time to First Token*), and strips leading `<think>...</think>` blocks cleanly.
 - **KV-Cache-Friendly Session Memory & Multi-Instance Safety**: Pins facts via `/mem`, compacts older turns only at 80% context, keeps the system prompt immutable to preserve KV cache hits, and uses **per-port temp files** (`server_out_<port>.tmp`, `server_err_<port>.tmp`, `memoria_sessao_<port>.tmp`) so multiple instances never collide.
@@ -39,10 +40,15 @@ A lightweight, zero-dependency Windows terminal launcher for running local `.ggu
 
 ## Screenshots
 
-### Model Launcher Menu (Top Compute Selector & Auto Cores)
-Displays auto-detected CPU topology, free RAM, GPU classification (`integrated` / `discrete`), installed runtimes (`CPU + Vulkan`), active mode from `hardware_profile.json`, a direct top-bar selector (`[A] Auto`, `[C] CPU`, `[H] Hybrid`, `[G] GPU`, `[B] Benchmark`), and all 11 models.
+### Model Launcher Menu (Top Compute & Interface Bars)
+Displays auto-detected CPU topology, free RAM, GPU classification (`integrated` / `discrete`), installed runtimes (`CPU + Vulkan`), active mode from `hardware_profile.json`, direct top-bar selectors (`[A/C/H/G]`, `[B] Benchmark`, `[T/W] Interface`), and all 11 models.
 
 ![Model Launcher Menu](docs/screenshots/menu.png)
+
+### Web Browser UI & Local OpenAI-Compatible API Server
+Dedicated **`[W]` Server Mode** (`.\run.bat --server`) displaying clickable browser and API links, live endpoint health check (`[T] Test API` testing `/`, `/v1/models`, and `/v1/chat/completions`), and ready-to-copy client examples.
+
+![Web Browser UI & Local API Server](docs/screenshots/server-api.png)
 
 ### Hardware Benchmark (CPU vs Hybrid vs Vulkan Integrated GPU)
 Real output from `.\benchmark-hardware.ps1` on an **Intel Core i5-1135G7 + Intel Iris Xe Graphics** plugged into **AC power**.
@@ -58,6 +64,73 @@ Shows real streaming output from `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`, pinned `/m
 Interactive and scriptable Hugging Face downloader (`.\download-models.ps1`) with installed status, real file sizes, and batch options (`[C]`, `[U]`, `[A]`).
 
 ![GGUF Model Downloader](docs/screenshots/downloader.png)
+
+---
+
+## Web Browser UI & Local API
+
+Every session launched by `run.bat` starts `llama-server.exe` with its built-in **Llama Chat Web UI** enabled (`--ui`) and an **OpenAI-compatible Local API** on `http://127.0.0.1:18080` (or the next free port).
+
+- **Terminal + Web/API (`[T]`, default)**: Chat in the terminal while keeping the browser UI and API live. Type **`/web`** to open your browser or **`/api`** to display URLs and code examples.
+- **Dedicated Server Mode (`[W]` or `.\run.bat --server`)**: Clean control console with `[O]` Open Browser, `[T]` Test API live, `[C]` Code Examples, `[S]` Switch Model, and `[Q]` Quit.
+
+### Endpoints
+
+| Method | Endpoint | Purpose |
+| :---: | --- | --- |
+| `GET` | `http://127.0.0.1:18080/` | Built-in **Web Browser Chat UI** |
+| `GET` | `http://127.0.0.1:18080/health` | Server readiness / health check |
+| `GET` | `http://127.0.0.1:18080/v1/models` | List loaded model ID(s) |
+| `POST` | `http://127.0.0.1:18080/v1/chat/completions` | OpenAI-compatible chat completions (streaming & non-streaming) |
+
+### Calling the Local API
+
+**curl**
+```bash
+curl http://127.0.0.1:18080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"local","messages":[{"role":"user","content":"Hello!"}]}'
+```
+
+**PowerShell**
+```powershell
+$body = @{
+    model    = "local"
+    messages = @(@{ role = "user"; content = "Explain KV cache in one sentence." })
+} | ConvertTo-Json -Depth 5
+
+(Invoke-RestMethod "http://127.0.0.1:18080/v1/chat/completions" `
+    -Method POST -ContentType "application/json" -Body $body).choices[0].message.content
+```
+
+**Python (`openai` SDK)**
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:18080/v1", api_key="not-needed")
+resp = client.chat.completions.create(
+    model="local",
+    messages=[{"role": "user", "content": "Hello from Python!"}],
+)
+print(resp.choices[0].message.content)
+```
+
+**Node.js / JavaScript (`fetch`)**
+```javascript
+const res = await fetch("http://127.0.0.1:18080/v1/chat/completions", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    model: "local",
+    messages: [{ role: "user", content: "Hello from Node.js!" }],
+  }),
+});
+const data = await res.json();
+console.log(data.choices[0].message.content);
+```
+
+> [!TIP]
+> To secure your local API (or allow LAN access with `$env:LLM_HOST = "0.0.0.0"`), set `$env:LLM_API_KEY = "your-secret"` before running `.\run.bat`. Pass `Authorization: Bearer your-secret` in your HTTP requests.
 
 ---
 
@@ -183,6 +256,8 @@ All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf`
 | `C` | Select **CPU** mode (`-ngl 0`) |
 | `H` | Select **Hybrid** mode (CPU + ~50% GPU offload) |
 | `G` | Select **GPU (Full)** mode (`-ngl 99`) |
+| `T` | Select **Terminal + Web/API** interface mode *(default)* |
+| `W` | Select **Web Browser + Local API Server** interface mode |
 | `B` | Run `benchmark-hardware.ps1` and auto-detect the best mode/cores for this PC |
 | `D` | Launch `download-models.ps1` and refresh the model list |
 | `R` | Launch `download-runtime.ps1` to install/update CPU or Vulkan GPU runtimes |
@@ -192,6 +267,8 @@ All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf`
 | Command | Action |
 | --- | --- |
 | `/help` | Show the list of in-chat commands |
+| `/web` | Open the Web Browser UI (`http://127.0.0.1:<port>`) in your default browser |
+| `/api` | Display Local OpenAI-compatible API URLs and code examples |
 | `/mem` | Show pinned notes (numbered), compacted turns, and active window |
 | `/mem <fact>` | Pin a fact to temporary session memory |
 | `/mem del <n>` | Remove pinned note `#n` |
@@ -217,6 +294,11 @@ All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf`
 | Variable | Default | Description |
 | --- | :---: | --- |
 | `LLM_MODE` | `auto` | Compute mode override: `auto`, `cpu`, `hybrid`, or `gpu` |
+| `LLM_INTERFACE` | `terminal` | Interface mode: `terminal` or `server` *(same as `--server` / `--api` / `--web`)* |
+| `LLM_HOST` | `127.0.0.1` | Bind address (set `0.0.0.0` for LAN access; pair with `LLM_API_KEY`) |
+| `LLM_API_KEY` | *(none)* | Optional bearer API key for securing Local API & Web UI |
+| `LLM_SLOTS` | `1` | Parallel server slots (`-np 1..8`) for concurrent API requests |
+| `LLM_NO_UI` | `0` | Set to `1` to disable the built-in browser Web UI (`--no-ui`) |
 | `LLM_THREADS` | Auto (`physical`) | Override CPU generation threads (`1` to max logical) |
 | `LLM_THREADS_BATCH` | Auto (`logical`) | Override CPU batch threads (`1` to max logical) |
 | `LLM_GPU_LAYERS` | Auto / profile | Force GPU offload layers (`0` = CPU, `99` = full GPU) |
@@ -242,15 +324,18 @@ flowchart TD
     A["run.bat (UTF-8, smart pause)"] --> B["Auto-detect CPU cores/threads, RAM, GPU type & runtimes"]
     B --> C["Load hardware_profile.json (if benchmarked)"]
     C --> D["Catalog + auto-discover *.gguf"]
-    D --> E["Top-Bar Menu (1-N, A/C/H/G Mode, B Benchmark, D/R)"]
-    E -->|"[B]"| F["benchmark-hardware.ps1 (<=30s: CPU vs Hybrid vs GPU)"]
+    D --> E["Top-Bar Menu (1-N, A/C/H/G Mode, T/W Interface, B/D/R)"]
+    E -->|"[B]"| F["benchmark-hardware.ps1 (AC/Battery aware)"]
     F --> C
     E -->|"1-N"| G["Pick free port & per-port *.tmp logs"]
-    G --> H["Launch llama-server.exe (CPU / Hybrid / Vulkan / CUDA)"]
-    H --> I["SSE Streaming Chat (/help, /mem, /temp, /stats, /save, /switch)"]
+    G --> H["Launch llama-server.exe (--ui, CPU / Hybrid / Vulkan / CUDA)"]
+    H --> W["Browser UI (http://127.0.0.1:port) & Local API (/v1/chat/completions)"]
+    H -->|"Mode [T]"| I["SSE Streaming Terminal Chat (/web, /api, /mem, /save, /switch)"]
+    H -->|"Mode [W]"| S["Server Control Console ([O] Browser, [T] Test API, [C] Code, [S] Switch)"]
     I -->|Ctx >= 80%| J["Compact older turns to memoria_sessao_<port>.tmp"]
     J --> I
     I -->|"/exit"| K["Stop server, clean *_<port>.tmp & print summary"]
+    S -->|"[Q]"| K
 ```
 
 ---
