@@ -626,6 +626,18 @@ class LocalLLMTui(App[None]):
         background: #0d1117;
     }
 
+    #model-table > .datatable--cursor {
+        background: #1f6feb;
+        color: #ffffff;
+        text-style: bold;
+    }
+
+    #model-table:focus > .datatable--cursor {
+        background: #2563eb;
+        color: #ffffff;
+        text-style: bold;
+    }
+
     #chat-view {
         height: 100%;
         width: 100%;
@@ -961,14 +973,14 @@ class LocalLLMTui(App[None]):
         with Vertical(id="bottom-footer"):
             with Horizontal(id="prompt-row"):
                 yield Static(" > ", id="prompt-prefix")
-                yield Input(placeholder="Message, model # (1-11), or /help...", id="prompt-input")
+                yield Input(placeholder="↑/↓ + Enter to pick model, type # (1-22), or /help...", id="prompt-input")
             yield Static("", id="status-bar", markup=True)
 
     def on_mount(self) -> None:
         self._populate_model_table()
         self._refresh_chrome()
         self.set_interval(0.5, self._on_tick)
-        self.query_one("#prompt-input", Input).focus()
+        self.query_one("#model-table", DataTable).focus()
 
         if self.run_bench_first:
             self.action_run_benchmark()
@@ -1016,6 +1028,8 @@ class LocalLLMTui(App[None]):
                 status_txt = "[cyan]download[/cyan]"
             table.add_row(str(idx), m["file"], tier_txt, size_txt, tag_txt, status_txt, m.get("note", ""), key=key)
             self._model_row_map[key] = m
+        if table.row_count > 0:
+            table.move_cursor(row=0, column=0)
 
     def _populate_bench_list(self) -> None:
         sel = self.query_one("#bench-select", SelectionList)
@@ -1474,6 +1488,15 @@ class LocalLLMTui(App[None]):
         self._refresh_chrome()
         self.query_one("#prompt-input", Input).focus()
 
+    def _launch_highlighted_model(self) -> None:
+        table = self.query_one("#model-table", DataTable)
+        if table.row_count <= 0:
+            return
+        row_idx = max(0, min(table.row_count - 1, int(table.cursor_row)))
+        model = self._model_row_map.get(str(row_idx + 1))
+        if model:
+            self._start_model(model)
+
     @on(DataTable.RowSelected, "#model-table")
     def _on_model_row_selected(self, event: DataTable.RowSelected) -> None:
         key = str(event.row_key.value)
@@ -1486,6 +1509,8 @@ class LocalLLMTui(App[None]):
         text = event.value.strip()
         event.input.value = ""
         if not text:
+            if self.query_one("#main-area", ContentSwitcher).current == "models-view":
+                self._launch_highlighted_model()
             return
         self._input_history.append(text)
         self._history_idx = len(self._input_history)
@@ -1531,6 +1556,37 @@ class LocalLLMTui(App[None]):
             return
 
         inp = self.query_one("#prompt-input", Input)
+        current_view = self.query_one("#main-area", ContentSwitcher).current
+
+        # In Models view, let arrows/paging always move the model table and
+        # let digits or '/' jump right into the prompt input for quick selection.
+        if current_view == "models-view":
+            table = self.query_one("#model-table", DataTable)
+            if self.focused is table:
+                ch = event.character or ""
+                if len(ch) == 1 and (ch.isdigit() or ch == "/"):
+                    inp.focus()
+                    inp.value = ch
+                    inp.cursor_position = 1
+                    event.prevent_default()
+                    event.stop()
+                    return
+            elif self.focused is inp and inp.value == "":
+                nav_map = {
+                    "down": table.action_cursor_down,
+                    "up": table.action_cursor_up,
+                    "pagedown": table.action_page_down,
+                    "pageup": table.action_page_up,
+                    "home": table.action_scroll_top,
+                    "end": table.action_scroll_bottom,
+                }
+                nav_fn = nav_map.get(event.key)
+                if nav_fn is not None:
+                    nav_fn()
+                    event.prevent_default()
+                    event.stop()
+                    return
+
         if self.focused is not inp or not self._input_history:
             return
         if event.key == "up":
@@ -1947,7 +2003,10 @@ class LocalLLMTui(App[None]):
         self._open_menu = None
         self.query_one("#dropdown-overlay", Vertical).styles.display = "none"
         self._refresh_chrome()
-        self.query_one("#prompt-input", Input).focus()
+        if self.query_one("#main-area", ContentSwitcher).current == "models-view":
+            self.query_one("#model-table", DataTable).focus()
+        else:
+            self.query_one("#prompt-input", Input).focus()
 
     @on(OptionList.OptionSelected, "#dropdown-list")
     def _on_dropdown_selected(self, event: OptionList.OptionSelected) -> None:
