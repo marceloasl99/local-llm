@@ -30,7 +30,7 @@ A lightweight Windows terminal launcher for running local `.gguf` language model
 - **One-Click Runtime & Model Installers**:
   - `download-runtime.ps1` fetches the latest Windows `llama.cpp` **Vulkan GPU** and/or **CPU** builds directly from GitHub Releases.
   - `download-models.ps1` downloads curated `Q4_K_M` models from Hugging Face with resumable `curl.exe` transfers.
-- **Responsive Fixed-Frame TUI (`tui.py`, default when `textual` is installed)**: Adapts cleanly to any terminal resolution (tested down to `80×24` and up through `120×34` with live resizing) while keeping **exactly 2 fixed top lines** (active model/mode/Web URL + `F2–F8` quick bar) and **exactly 2 fixed bottom lines** (prompt input with history + live context bar, tokens, cache hit, `t/s`, TTFT, temperature, and state). Automatically falls back to the classic zero-dependency PowerShell CLI (`.\run.bat --classic`) if Python/Textual is not installed.
+- **Interactive Top-Bar Configuration Dropdowns (`tui.py`, default when `textual` is installed)**: Full mouse & keyboard dropdown menus right in the fixed 2-line top header (**`▾ Model [F2]`**, **`▾ Compute [F3]`**, **`▾ Context [F4]`**, **`▾ Config [F5]`**, **`▾ Web/API [F6]`**). Change model, CPU/Hybrid/GPU mode, context window (`1024–16384`), temperature, interface mode, Web UI toggle, and auto-compact threshold without leaving the terminal — seamlessly restarting `llama-server.exe` when needed while preserving pinned notes. Adapts cleanly to any terminal size (`80×24` to `120×34+`) and falls back automatically to the zero-dependency PowerShell CLI (`.\run.bat --classic`).
 - **Built-in Web Browser UI & OpenAI-Compatible Local API**: Always prints clickable URLs (`http://127.0.0.1:18080` for Llama Chat in your browser and `/v1/chat/completions` for local apps/scripts). Open the browser anytime with `/web` (or `[O]` in server mode) and test the API live with `[T]`.
 - **Organized Model Catalog + Auto-Discovery**: Groups models into **Standard (`censored`)** and **Uncensored (`uncensored`)** sections. Any extra `.gguf` file dropped into the folder is detected automatically.
 - **Live SSE Streaming with `<think>` Suppression**: Streams tokens live, tracks **TTFT** (*Time to First Token*), and strips leading `<think>...</think>` blocks cleanly.
@@ -40,8 +40,13 @@ A lightweight Windows terminal launcher for running local `.gguf` language model
 
 ## Screenshots
 
+### Top-Bar Configuration Dropdown Menu (`tui.py`)
+Floating overlay dropdown menus right beneath the fixed 2-line header (`▾ Model [F2]`, `▾ Compute [F3]`, `▾ Context [F4]`, `▾ Config [F5]`, `▾ Web/API [F6]`) — click with the mouse or navigate with `F2–F6`, `←/→`, `Enter`, and `Esc`.
+
+![Top Configuration Dropdown Menu](docs/screenshots/tui-dropdown.png)
+
 ### Responsive TUI — Live Chat & Fixed Telemetry Footer (`tui.py`)
-Real capture from `.\run.bat` running `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`: strictly 2-line fixed header, scrollable streaming chat with `/mem` recall and live API test, and 2-line fixed input + telemetry footer (`Ctx`, `Tok`, `cache`, `t/s`, `TTFT`, `Temp`, `Mem`).
+Real capture from `.\run.bat` running `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`: strictly 2-line fixed header with dropdown menu bar, scrollable streaming chat with `/mem` recall and live API test, and 2-line fixed input + telemetry footer (`Ctx`, `Tok`, `cache`, `t/s`, `TTFT`, `Temp`, `Mem`).
 
 ![Responsive TUI Chat](docs/screenshots/tui-chat.png)
 
@@ -264,16 +269,18 @@ All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf`
 
 ## Menu Shortcuts & In-Chat Commands
 
-### Responsive TUI Keybindings (`tui.py`)
+### Responsive TUI Keybindings & Dropdown Menus (`tui.py`)
 | Key | Action |
 | :---: | --- |
-| `F2` | Switch to **Models** picker |
-| `F3` | Cycle **Compute Mode** (`Auto` → `CPU` → `Hybrid` → `GPU`) |
-| `F4` | Open **Web Browser UI** in default browser |
-| `F5` | Run live **Local API & Web UI** test (`/`, `/v1/models`, `/v1/chat/completions`) |
-| `F6` | Run **`benchmark-hardware.ps1`** and reload `hardware_profile.json` |
+| `F2` | Open **Model** dropdown (all `.gguf` files + Full Model Table) |
+| `F3` | Open **Compute** dropdown (`Auto`, `CPU`, `Hybrid`, `GPU Full`, Benchmark) |
+| `F4` | Open **Context** dropdown (`1024`, `2048`, `4096`, `8192`, `16384` tokens — live restart) |
+| `F5` | Open **Config** dropdown (Temperature, Interface, Web UI toggle, Auto-Compact, `/mem`, `/clear`, `/save`) |
+| `F6` | Open **Web/API** dropdown (Open Browser, Test API, Examples, Stats) |
+| `←` / `→` | Switch between top dropdown menus while open |
+| `Esc` | Close active dropdown and return focus to prompt |
 | `F7` | Show **Temporary Session Memory** (`/mem`) |
-| `F8` | Toggle **Terminal** vs **Server / API** interface mode |
+| `F8` | Run **`benchmark-hardware.ps1`** and reload `hardware_profile.json` |
 | `Ctrl+L` | Clear chat history & temporary memory |
 | `Ctrl+Q` | Stop `llama-server.exe` and quit |
 
@@ -296,6 +303,8 @@ All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf`
 | Command | Action |
 | --- | --- |
 | `/help` | Show the list of in-chat commands |
+| `/config` | Open the **Config** dropdown menu *(TUI)* |
+| `/ctx [size]` | Open **Context** dropdown or set context window (`512–131072`) with live restart *(TUI)* |
 | `/web` | Open the Web Browser UI (`http://127.0.0.1:<port>`) in your default browser |
 | `/api` | Display Local OpenAI-compatible API URLs and code examples |
 | `/mem` | Show pinned notes (numbered), compacted turns, and active window |

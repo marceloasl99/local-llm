@@ -28,7 +28,8 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Key, Resize
-from textual.widgets import ContentSwitcher, DataTable, Input, Static
+from textual.widgets import ContentSwitcher, DataTable, Input, OptionList, Static
+from textual.widgets.option_list import Option
 
 BASE_DIR = Path(__file__).resolve().parent
 PROFILE_PATH = BASE_DIR / "hardware_profile.json"
@@ -319,6 +320,38 @@ class ComputePlan:
     source: str
 
 
+MENU_ORDER: tuple[str, ...] = ("model", "compute", "context", "config", "webapi")
+CTX_CHOICES: tuple[tuple[int, str], ...] = (
+    (1024, "ultra-low RAM"),
+    (2048, "default"),
+    (4096, "medium"),
+    (8192, "long"),
+    (16384, "extended"),
+)
+TEMP_CHOICES: tuple[tuple[float, str], ...] = (
+    (0.2, "Precise"),
+    (0.4, "Balanced"),
+    (0.6, "Default"),
+    (0.8, "Creative"),
+    (1.0, "Expressive"),
+)
+
+
+class MenuTrigger(Static):
+    """Clickable top-bar dropdown trigger."""
+
+    def __init__(self, label: str, menu_key: str, *, id: str | None = None) -> None:
+        super().__init__(label, id=id, markup=True, classes="menu-trigger")
+        self.menu_key = menu_key
+
+    def on_click(self, event: Any) -> None:
+        event.stop()
+        if self.menu_key == "quit":
+            self.app.action_quit_app()  # type: ignore[attr-defined]
+        else:
+            self.app.toggle_dropdown(self.menu_key)  # type: ignore[attr-defined]
+
+
 class LocalLLMTui(App[None]):
     """Responsive fixed-frame TUI: strictly 2-line header + flexible middle + 2-line footer."""
 
@@ -328,6 +361,7 @@ class LocalLLMTui(App[None]):
     Screen {
         background: #0d1117;
         color: #e6edf3;
+        layers: base overlay;
     }
 
     #top-header {
@@ -335,6 +369,7 @@ class LocalLLMTui(App[None]):
         height: 2;
         width: 100%;
         background: #161b22;
+        layer: base;
     }
 
     #header-line-1 {
@@ -346,19 +381,84 @@ class LocalLLMTui(App[None]):
         overflow: hidden;
     }
 
-    #header-line-2 {
+    #header-menubar {
         height: 1;
         width: 100%;
         background: #1f2937;
-        color: #93c5fd;
-        padding: 0 1;
         overflow: hidden;
+    }
+
+    .menu-trigger {
+        width: auto;
+        height: 1;
+        padding: 0 1;
+        background: #1f2937;
+        color: #93c5fd;
+    }
+
+    .menu-trigger:hover {
+        background: #334155;
+        color: #ffffff;
+    }
+
+    .menu-trigger.active {
+        background: #2563eb;
+        color: #ffffff;
+        text-style: bold;
+    }
+
+    #menu-quit {
+        color: #fca5a5;
+    }
+
+    #menu-quit:hover {
+        background: #7f1d1d;
+        color: #ffffff;
+    }
+
+    #menubar-spacer {
+        width: 1fr;
+        height: 1;
+        background: #1f2937;
+    }
+
+    #dropdown-overlay {
+        layer: overlay;
+        position: absolute;
+        width: 48;
+        height: auto;
+        background: #161b22;
+        border: round #38bdf8;
+        display: none;
+    }
+
+    #dropdown-title {
+        height: 1;
+        width: 100%;
+        background: #1e3a5f;
+        color: #e2e8f0;
+        padding: 0 1;
+        text-style: bold;
+    }
+
+    #dropdown-list {
+        width: 100%;
+        height: auto;
+        max-height: 16;
+        background: #161b22;
+        border: none;
+        padding: 0;
+    }
+
+    #dropdown-list:focus {
+        border: none;
     }
 
     #main-area {
         height: 1fr;
         width: 100%;
         background: #0d1117;
+        layer: base;
     }
 
     #models-view {
@@ -427,6 +527,7 @@ class LocalLLMTui(App[None]):
         height: 2;
         width: 100%;
         background: #0d1117;
+        layer: base;
     }
 
     #prompt-row {
@@ -467,13 +568,14 @@ class LocalLLMTui(App[None]):
     """
 
     BINDINGS = [
-        Binding("f2", "show_models", "Models", show=False),
-        Binding("f3", "cycle_mode", "Mode", show=False),
-        Binding("f4", "open_browser", "Browser", show=False),
-        Binding("f5", "test_api", "API", show=False),
-        Binding("f6", "run_benchmark", "Bench", show=False),
+        Binding("f2", "open_menu_model", "Model", show=False),
+        Binding("f3", "open_menu_compute", "Compute", show=False),
+        Binding("f4", "open_menu_context", "Context", show=False),
+        Binding("f5", "open_menu_config", "Config", show=False),
+        Binding("f6", "open_menu_webapi", "Web/API", show=False),
         Binding("f7", "show_mem", "Mem", show=False),
-        Binding("f8", "toggle_interface", "Server", show=False),
+        Binding("f8", "run_benchmark", "Bench", show=False),
+        Binding("escape", "close_dropdown", "Close", show=False),
         Binding("ctrl+l", "clear_chat", "Clear", show=False),
         Binding("ctrl+q", "quit_app", "Quit", show=False),
     ]
@@ -557,6 +659,8 @@ class LocalLLMTui(App[None]):
         self._model_row_map: dict[str, dict[str, Any]] = {}
         self._input_history: list[str] = []
         self._history_idx: int = 0
+        self._open_menu: str | None = None
+        self._preserve_notes_on_restart: bool = False
 
         atexit.register(self._stop_server_sync)
 
@@ -630,7 +734,14 @@ class LocalLLMTui(App[None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="top-header"):
             yield Static("", id="header-line-1", markup=True)
-            yield Static("", id="header-line-2", markup=True)
+            with Horizontal(id="header-menubar"):
+                yield MenuTrigger("", "model", id="menu-model")
+                yield MenuTrigger("", "compute", id="menu-compute")
+                yield MenuTrigger("", "context", id="menu-context")
+                yield MenuTrigger("", "config", id="menu-config")
+                yield MenuTrigger("", "webapi", id="menu-webapi")
+                yield Static("", id="menubar-spacer")
+                yield MenuTrigger("", "quit", id="menu-quit")
 
         with ContentSwitcher(initial="models-view", id="main-area"):
             with Vertical(id="models-view"):
@@ -638,6 +749,10 @@ class LocalLLMTui(App[None]):
                 yield DataTable(id="model-table", cursor_type="row", zebra_stripes=True)
             with Vertical(id="chat-view"):
                 yield VerticalScroll(id="chat-scroll")
+
+        with Vertical(id="dropdown-overlay"):
+            yield Static("", id="dropdown-title", markup=True)
+            yield OptionList(id="dropdown-list")
 
         with Vertical(id="bottom-footer"):
             with Horizontal(id="prompt-row"):
@@ -661,6 +776,8 @@ class LocalLLMTui(App[None]):
 
     def on_resize(self, _event: Resize) -> None:
         self._refresh_chrome()
+        if self._open_menu:
+            self._position_dropdown(self._open_menu)
 
     def _on_tick(self) -> None:
         if self.busy and self.gen_started_at is not None:
@@ -696,53 +813,51 @@ class LocalLLMTui(App[None]):
             mdl_name = self.active_model["file"]
             tag = self.active_model["censorship"]
             tag_color = "magenta" if tag == "uncensored" else "green"
+            ctx_part = f" │ Ctx {self.ctx_size}"
             url_part = f" │ {self.active_url}" if self.active_url else ""
-            raw_len = len(f"local-llm │ {mdl_name} [{tag}] │ {mode_short}{url_part}")
-            if raw_len > inner_w and len(mdl_name) > 22:
-                mdl_name = mdl_name[:19] + "…"
-            line1_plain = _truncate_line(f"local-llm │ {mdl_name} [{tag}] │ {mode_short}{url_part}", inner_w)
+            raw_len = len(f"local-llm │ {mdl_name} [{tag}] │ {mode_short}{ctx_part}{url_part}")
+            if raw_len > inner_w and len(mdl_name) > 20:
+                mdl_name = mdl_name[:17] + "…"
+            line1_plain = _truncate_line(f"local-llm │ {mdl_name} [{tag}] │ {mode_short}{ctx_part}{url_part}", inner_w)
             if url_part and self.active_url and self.active_url in line1_plain:
                 h1 = (
                     f"[bold cyan]local-llm[/bold cyan] │ [bold white]{rich_escape(mdl_name)}[/bold white] "
                     f"[{tag_color}]{rich_escape(f'[{tag}]')}[/{tag_color}] │ [yellow]{rich_escape(mode_short)}[/yellow]"
+                    f" │ [cyan]Ctx {self.ctx_size}[/cyan]"
                     f" │ [green]{rich_escape(self.active_url)}[/green]"
                 )
             else:
-                h1 = f"[bold cyan]local-llm[/bold cyan] │ [white]{rich_escape(_truncate_line(f'{mdl_name} [{tag}] │ {mode_short}', max(10, inner_w - 12)))}[/white]"
+                h1 = f"[bold cyan]local-llm[/bold cyan] │ [white]{rich_escape(_truncate_line(f'{mdl_name} [{tag}] │ {mode_short}{ctx_part}', max(10, inner_w - 12)))}[/white]"
         else:
             installed = sum(1 for m in self.models if m["exists"])
-            tail = f"Select a model ({installed}/{len(self.models)}) │ {mode_short}"
+            tail = f"Select a model ({installed}/{len(self.models)}) │ {mode_short} │ Ctx {self.ctx_size}"
             h1 = f"[bold cyan]local-llm[/bold cyan] │ {rich_escape(_truncate_line(tail, max(10, inner_w - 12)))}"
 
         self.query_one("#header-line-1", Static).update(h1)
 
-        # Header Line 2 (strictly 1 line, compact on narrow widths)
-        iface_lbl = "Srv" if self.interface_mode == "server" else "Chat"
-        if inner_w >= 104:
-            h2 = (
-                f"[bold cyan]\\[F2][/bold cyan] Models  "
-                f"[bold cyan]\\[F3][/bold cyan] Mode: [yellow]{self.compute_mode.capitalize()}[/yellow]  "
-                f"[bold cyan]\\[F4][/bold cyan] Browser  "
-                f"[bold cyan]\\[F5][/bold cyan] API  "
-                f"[bold cyan]\\[F6][/bold cyan] Bench  "
-                f"[bold cyan]\\[F7][/bold cyan] Mem({len(self.pinned_notes)})  "
-                f"[bold cyan]\\[F8][/bold cyan] {iface_lbl}  "
-                f"[bold red]\\[Ctrl+Q][/bold red] Quit"
-            )
-        elif inner_w >= 76:
-            h2 = (
-                f"[cyan]F2[/cyan]:Mod "
-                f"[cyan]F3[/cyan]:{self.compute_mode.capitalize()} "
-                f"[cyan]F4[/cyan]:Web "
-                f"[cyan]F5[/cyan]:API "
-                f"[cyan]F6[/cyan]:Bench "
-                f"[cyan]F7[/cyan]:Mem({len(self.pinned_notes)}) "
-                f"[cyan]F8[/cyan]:{iface_lbl} "
-                f"[red]^Q[/red]:Quit"
-            )
+        # Header Line 2 (strictly 1 line clickable dropdown menu bar)
+        if width >= 100:
+            labels = {
+                "model": "▾ Model [bold cyan]\\[F2][/bold cyan]",
+                "compute": "▾ Compute [bold cyan]\\[F3][/bold cyan]",
+                "context": "▾ Context [bold cyan]\\[F4][/bold cyan]",
+                "config": "▾ Config [bold cyan]\\[F5][/bold cyan]",
+                "webapi": "▾ Web/API [bold cyan]\\[F6][/bold cyan]",
+                "quit": "[bold red]\\[Ctrl+Q][/bold red] Quit",
+            }
         else:
-            h2 = f"[cyan]F2[/cyan]M [cyan]F3[/cyan]{self.compute_mode[:3]} [cyan]F4[/cyan]W [cyan]F5[/cyan]A [cyan]F6[/cyan]B [cyan]F7[/cyan]m [cyan]F8[/cyan]{iface_lbl[0]} [red]^Q[/red]"
-        self.query_one("#header-line-2", Static).update(h2)
+            labels = {
+                "model": "▾Model",
+                "compute": "▾Mode",
+                "context": "▾Ctx",
+                "config": "▾Cfg",
+                "webapi": "▾API",
+                "quit": "\\[^Q] Quit",
+            }
+        for key, lbl in labels.items():
+            widget = self.query_one(f"#menu-{key}", MenuTrigger)
+            widget.update(lbl)
+            widget.set_class(self._open_menu == key, "active")
 
         # Models banner (1 line, compact GPU label so everything fits cleanly)
         gpu_short = re.sub(r"\(R\)|\(TM\)", "", self.hw["gpu_name"]).replace(" Graphics", "").strip()
@@ -905,7 +1020,7 @@ class LocalLLMTui(App[None]):
                 return
         self.notify(f"Model not found: {q}", severity="error")
 
-    def _start_model(self, model: dict[str, Any]) -> None:
+    def _start_model(self, model: dict[str, Any], preserve_notes: bool = False) -> None:
         if self.busy:
             self.notify("Wait for the current operation to finish.", severity="warning")
             return
@@ -917,6 +1032,7 @@ class LocalLLMTui(App[None]):
             self.notify("No llama-server.exe runtime found. Run download-runtime.ps1.", severity="error")
             return
 
+        self._preserve_notes_on_restart = preserve_notes
         self.busy = True
         self.status_state = "Loading"
         self.gen_started_at = time.monotonic()
@@ -1027,13 +1143,15 @@ class LocalLLMTui(App[None]):
         self._refresh_chrome()
 
     def _on_start_ready(self, model: dict[str, Any], plan: ComputePlan, load_s: float) -> None:
+        keep_notes = list(self.pinned_notes) if self._preserve_notes_on_restart else []
+        self._preserve_notes_on_restart = False
         self.active_model = model
         self.active_plan = plan
         self.session_start = dt.datetime.now()
-        self.messages = [{"role": "system", "content": self._build_sys_msg()}]
-        self.full_history.clear()
-        self.pinned_notes.clear()
+        self.pinned_notes = keep_notes
         self.older_summary.clear()
+        self.full_history.clear()
+        self.messages = [{"role": "system", "content": self._build_sys_msg()}]
         self.total_turns = 0
         self.total_new_prompt = 0
         self.total_gen_tokens = 0
@@ -1113,6 +1231,23 @@ class LocalLLMTui(App[None]):
 
     @on(Key)
     def _handle_history_keys(self, event: Key) -> None:
+        # Left/Right cycle across open top-bar dropdown menus
+        if self._open_menu:
+            if event.key == "escape":
+                self.action_close_dropdown()
+                event.prevent_default()
+                event.stop()
+                return
+            if event.key in ("left", "right"):
+                idx = MENU_ORDER.index(self._open_menu)
+                step = -1 if event.key == "left" else 1
+                next_key = MENU_ORDER[(idx + step) % len(MENU_ORDER)]
+                self.open_dropdown(next_key)
+                event.prevent_default()
+                event.stop()
+                return
+            return
+
         inp = self.query_one("#prompt-input", Input)
         if self.focused is not inp or not self._input_history:
             return
@@ -1379,6 +1514,263 @@ class LocalLLMTui(App[None]):
         self.status_state = "Error"
         self._refresh_chrome()
 
+    # ------------------------------------------------------------------
+    # Top-bar dropdown menus
+    # ------------------------------------------------------------------
+    def toggle_dropdown(self, menu_key: str) -> None:
+        if self._open_menu == menu_key:
+            self.action_close_dropdown()
+        else:
+            self.open_dropdown(menu_key)
+
+    def _build_dropdown_spec(self, menu_key: str) -> tuple[str, list[Option | None], str | None]:
+        opts: list[Option | None] = []
+        highlight_id: str | None = None
+
+        if menu_key == "model":
+            title = "Model Selection  (←/→ switch, Esc close)"
+            for idx, m in enumerate(self.models, start=1):
+                is_active = bool(self.active_model and self.active_model["file"] == m["file"])
+                dot = "●" if is_active else " "
+                sz = _format_size(m["size_bytes"]) if m["exists"] else "missing"
+                short_tag = "unc" if m["censorship"] == "uncensored" else "std"
+                name = m["file"]
+                if len(name) > 28:
+                    name = name[:25] + "…"
+                oid = f"model:{idx - 1}"
+                label = f"{dot} {idx:>2}. {name:<28} {sz:>7} {short_tag}"
+                opts.append(Option(label, id=oid, disabled=not m["exists"]))
+                if is_active:
+                    highlight_id = oid
+            opts.append(None)
+            opts.append(Option("  Open Full Model Table…", id="model:table"))
+            return title, opts, highlight_id
+
+        if menu_key == "compute":
+            title = "Compute Backend  (CPU / Hybrid / GPU)"
+            plan_auto = self.resolve_compute_plan("auto")
+            h_ngl = self._profile_hybrid_ngl()
+            has_gpu = bool(self.runtimes["gpu_exe"])
+            be = self.runtimes["gpu_backend"] or "GPU"
+            entries = [
+                ("auto", f"Auto ({plan_auto.label})", True),
+                ("cpu", "CPU (-ngl 0, auto cores)", True),
+                ("hybrid", f"Hybrid ({be}, -ngl {h_ngl})" if has_gpu else "Hybrid (no GPU runtime)", has_gpu),
+                ("gpu", f"GPU Full ({be}, -ngl 99)" if has_gpu else "GPU Full (no GPU runtime)", has_gpu),
+            ]
+            for key, text, avail in entries:
+                dot = "●" if self.compute_mode == key else " "
+                oid = f"compute:{key}"
+                opts.append(Option(f"{dot} {text}", id=oid, disabled=not avail))
+                if self.compute_mode == key:
+                    highlight_id = oid
+            opts.append(None)
+            opts.append(Option("  Run Hardware Benchmark (AC/Battery)", id="compute:bench"))
+            return title, opts, highlight_id
+
+        if menu_key == "context":
+            title = "Context Window Size  (tokens)"
+            for sz, desc in CTX_CHOICES:
+                dot = "●" if self.ctx_size == sz else " "
+                oid = f"ctx:{sz}"
+                opts.append(Option(f"{dot} {sz:>5} tokens  ({desc})", id=oid))
+                if self.ctx_size == sz:
+                    highlight_id = oid
+            return title, opts, highlight_id
+
+        if menu_key == "config":
+            title = "Configuration & Session"
+            for t_val, desc in TEMP_CHOICES:
+                is_cur = abs(self.temperature - t_val) < 0.01
+                dot = "●" if is_cur else " "
+                oid = f"temp:{t_val:.1f}"
+                opts.append(Option(f"{dot} Temp {t_val:.1f}  ({desc})", id=oid))
+                if is_cur:
+                    highlight_id = oid
+            opts.append(None)
+            opts.append(Option(f"{'●' if self.interface_mode == 'terminal' else ' '} Mode: Terminal + Web/API", id="iface:terminal"))
+            opts.append(Option(f"{'●' if self.interface_mode == 'server' else ' '} Mode: Web Browser + Local API", id="iface:server"))
+            ui_txt = "Disabled (--no-ui)" if self.disable_ui else "Enabled (--ui)"
+            opts.append(Option(f"  Web UI: {ui_txt}", id="ui:toggle"))
+            opts.append(Option(f"  Auto-Compact at: {int(round(self.ctx_trim_pct * 100))}% ctx", id="trim:cycle"))
+            opts.append(None)
+            opts.append(Option(f"  Show Temporary Memory ({len(self.pinned_notes)})", id="act:mem"))
+            opts.append(Option("  Clear History & Memory (/clear)", id="act:clear"))
+            opts.append(Option("  Export Chat to Markdown (/save)", id="act:save"))
+            return title, opts, highlight_id
+
+        # webapi
+        title = "Web Browser UI & Local API"
+        opts.append(Option("  Open Web Browser UI", id="web:open", disabled=self.disable_ui or not self.active_url))
+        opts.append(Option("  Test Local API & Web UI (/test-api)", id="web:test", disabled=not self.active_url))
+        opts.append(Option("  Show API Code Examples (/api)", id="web:examples", disabled=not self.active_url))
+        opts.append(Option("  Show Session Stats (/stats)", id="web:stats"))
+        return title, opts, None
+
+    def _position_dropdown(self, menu_key: str) -> None:
+        screen_w = max(40, self.size.width or 100)
+        screen_h = max(16, self.size.height or 24)
+        panel_w = min(50, max(32, screen_w - 2)) if menu_key == "model" else min(44, max(30, screen_w - 2))
+        max_list_h = max(4, screen_h - 7)  # Keep rows 0..1 header & H-2..H-1 footer completely clear
+
+        trigger = self.query_one(f"#menu-{menu_key}", MenuTrigger)
+        tx = int(trigger.region.x)
+        x = max(0, min(tx, screen_w - panel_w))
+
+        overlay = self.query_one("#dropdown-overlay", Vertical)
+        olist = self.query_one("#dropdown-list", OptionList)
+        overlay.styles.width = panel_w
+        overlay.styles.offset = (x, 2)
+        olist.styles.max_height = max_list_h
+
+    def open_dropdown(self, menu_key: str) -> None:
+        title, opts, highlight_id = self._build_dropdown_spec(menu_key)
+        self._open_menu = menu_key
+        overlay = self.query_one("#dropdown-overlay", Vertical)
+        olist = self.query_one("#dropdown-list", OptionList)
+        self.query_one("#dropdown-title", Static).update(rich_escape(title))
+
+        olist.clear_options()
+        olist.add_options(opts)
+        if highlight_id is not None:
+            try:
+                olist.highlighted = olist.get_option_index(highlight_id)
+            except Exception:
+                olist.highlighted = 0
+        else:
+            olist.highlighted = 0
+
+        self._position_dropdown(menu_key)
+        overlay.styles.display = "block"
+        self._refresh_chrome()
+        olist.focus()
+
+    def action_close_dropdown(self) -> None:
+        if not self._open_menu:
+            return
+        self._open_menu = None
+        self.query_one("#dropdown-overlay", Vertical).styles.display = "none"
+        self._refresh_chrome()
+        self.query_one("#prompt-input", Input).focus()
+
+    @on(OptionList.OptionSelected, "#dropdown-list")
+    def _on_dropdown_selected(self, event: OptionList.OptionSelected) -> None:
+        oid = str(event.option.id or "")
+        self.action_close_dropdown()
+        if not oid or ":" not in oid:
+            return
+        group, value = oid.split(":", 1)
+
+        if group == "model":
+            if value == "table":
+                self.action_show_models()
+            elif value.isdigit():
+                idx = int(value)
+                if 0 <= idx < len(self.models):
+                    self._start_model(self.models[idx])
+            return
+
+        if group == "compute":
+            if value == "bench":
+                self.action_run_benchmark()
+            else:
+                self._set_compute_mode(value, restart_if_active=True)
+            return
+
+        if group == "ctx":
+            if value.isdigit():
+                self._set_ctx_size(int(value))
+            return
+
+        if group == "temp":
+            try:
+                t_val = float(value)
+                self.temperature = t_val
+                self._refresh_status_bar()
+                self.notify(f"Temperature set to {t_val:.2f}")
+            except ValueError:
+                pass
+            return
+
+        if group == "iface":
+            self.interface_mode = value
+            if not self.busy:
+                self.status_state = "Server mode" if value == "server" else "Idle"
+            self._refresh_chrome()
+            self.notify(f"Interface: {'Web Browser + Local API' if value == 'server' else 'Terminal + Web/API'}")
+            return
+
+        if group == "ui":
+            self.disable_ui = not self.disable_ui
+            self._refresh_chrome()
+            state_txt = "disabled (--no-ui)" if self.disable_ui else "enabled (--ui)"
+            self.notify(f"Web UI {state_txt}")
+            if self.active_model and not self.busy:
+                self._start_model(self.active_model, preserve_notes=True)
+            return
+
+        if group == "trim":
+            cycle = [0.70, 0.80, 0.90]
+            cur_idx = 0
+            for i, c in enumerate(cycle):
+                if abs(self.ctx_trim_pct - c) < 0.01:
+                    cur_idx = i
+                    break
+            self.ctx_trim_pct = cycle[(cur_idx + 1) % len(cycle)]
+            self.notify(f"Auto-compact threshold: {int(round(self.ctx_trim_pct * 100))}% ctx")
+            return
+
+        if group == "act":
+            if value == "mem":
+                self.action_show_mem()
+            elif value == "clear":
+                self.action_clear_chat()
+            elif value == "save":
+                self._handle_command("/save")
+            return
+
+        if group == "web":
+            if value == "open":
+                self.action_open_browser()
+            elif value == "test":
+                self.action_test_api()
+            elif value == "examples":
+                self._handle_command("/api")
+            elif value == "stats":
+                self._handle_command("/stats")
+            return
+
+    def action_open_menu_model(self) -> None:
+        self.toggle_dropdown("model")
+
+    def action_open_menu_compute(self) -> None:
+        self.toggle_dropdown("compute")
+
+    def action_open_menu_context(self) -> None:
+        self.toggle_dropdown("context")
+
+    def action_open_menu_config(self) -> None:
+        self.toggle_dropdown("config")
+
+    def action_open_menu_webapi(self) -> None:
+        self.toggle_dropdown("webapi")
+
+    def _set_ctx_size(self, new_ctx: int) -> None:
+        new_ctx = max(512, min(131072, new_ctx))
+        changed = (new_ctx != self.ctx_size)
+        self.ctx_size = new_ctx
+        self._refresh_chrome()
+        if not changed:
+            self.notify(f"Context already set to {new_ctx} tokens.")
+            return
+        self.notify(f"Context set to {new_ctx} tokens.")
+        if self.active_model and not self.busy:
+            self._append_widget(
+                f"[yellow]Restarting {rich_escape(self.active_model['file'])} with context {new_ctx}…[/yellow]",
+                "chat-sys",
+            )
+            self._start_model(self.active_model, preserve_notes=True)
+
     def _handle_command(self, cmd_line: str) -> None:
         parts = cmd_line.split(None, 1)
         cmd = parts[0].lower()
@@ -1390,11 +1782,24 @@ class LocalLLMTui(App[None]):
         if cmd in ("/models", "/switch"):
             self.action_show_models()
             return
+        if cmd == "/config":
+            self.open_dropdown("config")
+            return
+        if cmd == "/ctx":
+            if not arg:
+                self.open_dropdown("context")
+            elif arg.isdigit():
+                self._set_ctx_size(int(arg))
+            else:
+                self.notify("Usage: /ctx <size> (e.g. 1024, 2048, 4096, 8192)", severity="warning")
+            return
         if cmd == "/help":
             self.query_one("#main-area", ContentSwitcher).current = "chat-view"
             self._append_widget(
                 "[bold cyan]Commands:[/bold cyan]\n"
                 "  /models, /switch   Show model picker\n"
+                "  /config            Open Configuration dropdown menu\n"
+                "  /ctx [size]        Open Context menu or set context window (512-131072)\n"
                 "  /mode [auto|cpu|hybrid|gpu]  Change compute mode\n"
                 "  /web               Open Web Browser UI\n"
                 "  /api               Show Local API endpoints & code examples\n"
@@ -1408,7 +1813,7 @@ class LocalLLMTui(App[None]):
                 "  /save [file]       Export conversation to Markdown\n"
                 "  /clear             Clear chat history & temporary memory\n"
                 "  /exit              Stop llama-server and quit\n"
-                "[dim]Shortcuts: F2 Models │ F3 Mode │ F4 Browser │ F5 API │ F6 Bench │ F7 Mem │ F8 Server │ Ctrl+L Clear │ Ctrl+Q Quit[/dim]",
+                "[dim]Menus: F2 Model │ F3 Compute │ F4 Context │ F5 Config │ F6 Web/API │ F7 Mem │ F8 Bench │ ←/→ Switch │ Esc Close │ ^Q Quit[/dim]",
                 "chat-box",
             )
             return
@@ -1527,14 +1932,27 @@ class LocalLLMTui(App[None]):
 
         self.notify(f"Unknown command: {cmd} (try /help)", severity="warning")
 
-    def _set_compute_mode(self, mode: str) -> None:
+    def _set_compute_mode(self, mode: str, restart_if_active: bool = False) -> None:
         if mode in ("hybrid", "gpu") and not self.runtimes["gpu_exe"]:
             self.notify("No GPU runtime installed. Run download-runtime.ps1.", severity="warning")
             return
+        prev_plan = self.active_plan
         self.compute_mode = mode
         self._refresh_chrome()
         plan = self.resolve_compute_plan()
         self.notify(f"Compute mode: {mode.upper()} → {plan.label}")
+        if (
+            restart_if_active
+            and self.active_model
+            and not self.busy
+            and prev_plan is not None
+            and (prev_plan.exe != plan.exe or prev_plan.ngl != plan.ngl)
+        ):
+            self._append_widget(
+                f"[yellow]Restarting {rich_escape(self.active_model['file'])} on {rich_escape(plan.label)}…[/yellow]",
+                "chat-sys",
+            )
+            self._start_model(self.active_model, preserve_notes=True)
 
     def action_show_models(self) -> None:
         self._populate_model_table()
