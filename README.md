@@ -1,6 +1,7 @@
 # local-llm
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?logo=linux&logoColor=white)](#installation--usage-by-operating-system)
+[![Release](https://img.shields.io/badge/Download-v1.0.0%20ZIP%20Bundles-2ea44f?logo=github&logoColor=white)](https://github.com/marceloasl99/local-llm/releases/latest)
 [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)](#requirements)
 [![Backend](https://img.shields.io/badge/Backend-llama.cpp%20%7C%20Vulkan%20%7C%20CPU-orange)](#gpu-acceleration-vulkan--cuda)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -27,11 +28,12 @@ A lightweight Windows terminal launcher for running local `.gguf` language model
 
 Each `.zip` package contains **everything needed to run** (launcher scripts, `tui.py`, `model_benchmark.py`, `models_catalog.json`, `requirements.txt`, `memoria.md`, `LICENSE`, and prebuilt `llama.cpp` runtimes). Only the `.gguf` model weights are downloaded on demand based on your hardware tier (`4GB / 8GB / 16GB`).
 
-| Operating System | Package File | Included Runtime(s) |
+| Operating System | Direct Download ([Releases](https://github.com/marceloasl99/local-llm/releases/latest)) | Included Runtime(s) |
 | --- | --- | --- |
-| **Windows 10 / 11 (`x64`)** | `local-llm-windows-x64.zip` | `runtime-cpu/` + `runtime-vulkan/` (`llama-server.exe`) |
-| **Linux — Ubuntu 24.04 LTS (`x86_64`, CLI)** | `local-llm-linux-ubuntu2404-x64.zip` | `runtime-cpu/` + `runtime-vulkan/` (`llama-server`, POSIX `+x` + symlinks preserved) |
-| **macOS — Apple Silicon (`arm64`, M1–M4)** | `local-llm-macos-arm64.zip` | `runtime-metal/` (`llama-server` with Metal GPU `MTL0`) |
+| **Windows 10 / 11 (`x64`)** | [`local-llm-windows-x64.zip`](https://github.com/marceloasl99/local-llm/releases/latest/download/local-llm-windows-x64.zip) *(57.1 MB)* | `runtime-cpu/` + `runtime-vulkan/` (`llama-server.exe`) |
+| **Linux — Ubuntu 24.04 LTS (`x86_64`, CLI)** | [`local-llm-linux-ubuntu2404-x64.zip`](https://github.com/marceloasl99/local-llm/releases/latest/download/local-llm-linux-ubuntu2404-x64.zip) *(51.9 MB)* | `runtime-cpu/` + `runtime-vulkan/` (`llama-server`, POSIX `+x` + symlinks preserved) |
+| **macOS — Apple Silicon (`arm64`, M1–M4)** | [`local-llm-macos-arm64.zip`](https://github.com/marceloasl99/local-llm/releases/latest/download/local-llm-macos-arm64.zip) *(17.1 MB)* | `runtime-metal/` (`llama-server` with Metal GPU `MTL0`) |
+| **Checksums** | [`SHA256SUMS.txt`](https://github.com/marceloasl99/local-llm/releases/latest/download/SHA256SUMS.txt) | SHA-256 verification hashes for all 3 bundles |
 
 ### Build the 3 `.zip` packages yourself
 ```bash
