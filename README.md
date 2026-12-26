@@ -26,11 +26,11 @@ A lightweight, zero-dependency Windows terminal launcher for running local `.ggu
 
 - **Built for Everyday Laptops & Integrated GPUs**: Automatically detects CPU cores/threads, RAM, GPU type (`integrated` vs `discrete`), and installed runtimes (`CPU`, `Vulkan`, `CUDA`, `GPU`).
 - **100% Automatic CPU Core Detection**: No manual thread prompts — automatically configures `physical cores` for generation and `logical threads` for prompt batching (measurably faster than oversubscribing Hyper-Threading).
-- **Battery-Friendly Hardware Benchmark (`benchmark-hardware.ps1`)**: Compares **CPU** vs **Hybrid (50% GPU)** vs **Full GPU** within a **30-second budget**, warns about shared-RAM iGPU trade-offs, and saves the winner to `hardware_profile.json` so `run.bat` always launches in the optimal mode automatically.
+- **Power-Aware Hardware Benchmark (`benchmark-hardware.ps1` / `run.bat --bench`)**: Compares **CPU** vs **Hybrid (50% GPU)** vs **Full GPU** (or `phys/log` vs `all` threads on CPU-only PCs) with automatic power budgets (`30s` on **Battery**, `60s` on **AC**), warns about shared-RAM iGPU trade-offs, and saves the winner + speed badge to `hardware_profile.json` so `run.bat` always launches in the optimal mode automatically.
 - **One-Click Runtime & Model Installers**:
   - `download-runtime.ps1` fetches the latest Windows `llama.cpp` **Vulkan GPU** and/or **CPU** builds directly from GitHub Releases.
   - `download-models.ps1` downloads curated `Q4_K_M` models from Hugging Face with resumable `curl.exe` transfers.
-- **Instant-Launch Menu with Shortcuts**: Pick a model number to launch immediately — or press `[M]` to cycle compute modes (`Auto / CPU / Hybrid / GPU`), `[B]` to benchmark, and `[D]` to download models.
+- **Instant-Launch Menu with Shortcuts**: Pick a model number to launch immediately — or press `[M]` to cycle compute modes (`Auto / CPU / Hybrid / GPU`), `[B]` to benchmark & auto-detect your best hardware, `[D]` to download models, and `[R]` to install/update runtimes.
 - **Organized Model Catalog + Auto-Discovery**: Groups models into **Standard (`censored`)** and **Uncensored (`uncensored`)** sections. Any extra `.gguf` file dropped into the folder is detected automatically.
 - **Live SSE Streaming with `<think>` Suppression**: Streams tokens live, tracks **TTFT** (*Time to First Token*), and strips leading `<think>...</think>` blocks cleanly.
 - **KV-Cache-Friendly Session Memory & Multi-Instance Safety**: Pins facts via `/mem`, compacts older turns only at 80% context, keeps the system prompt immutable to preserve KV cache hits, and uses **per-port temp files** (`server_out_<port>.tmp`, `server_err_<port>.tmp`, `memoria_sessao_<port>.tmp`) so multiple instances never collide.
@@ -45,7 +45,7 @@ Displays auto-detected CPU topology, free RAM, GPU classification (`integrated` 
 ![Model Launcher Menu](docs/screenshots/menu.png)
 
 ### Hardware Benchmark (CPU vs Hybrid vs Vulkan Integrated GPU)
-Real output from `.\benchmark-hardware.ps1` on an **Intel Core i5-1135G7 + Intel Iris Xe Graphics** running on battery.
+Real output from `.\benchmark-hardware.ps1` on an **Intel Core i5-1135G7 + Intel Iris Xe Graphics** plugged into **AC power**.
 
 ![Hardware Benchmark](docs/screenshots/benchmark.png)
 
@@ -91,11 +91,13 @@ Interactive and scriptable Hugging Face downloader (`.\download-models.ps1`) wit
    .\download-models.ps1 -All       # All 8 curated models
    ```
 
-4. **Evaluate your hardware (≤30s, battery-friendly)**
+4. **Evaluate your hardware (auto-detect best mode)**
    ```powershell
-   .\benchmark-hardware.ps1
+   .\run.bat --bench              # Benchmark first, then open launcher
+   # or standalone:
+   .\benchmark-hardware.ps1       # Auto budget: 30s on Battery, 60s on AC
    ```
-   Saves `hardware_profile.json` locally (ignored by git) with the winning mode (`cpu`, `hybrid`, or `gpu`).
+   Saves `hardware_profile.json` locally (ignored by git) with the winning mode (`cpu`, `hybrid`, or `gpu`), optimal thread counts, and measured speeds.
 
 5. **Launch instantly**
    ```powershell
@@ -107,7 +109,17 @@ Interactive and scriptable Hugging Face downloader (`.\download-models.ps1`) wit
 
 ## Hardware Benchmark (CPU vs Hybrid vs Integrated GPU)
 
-Measured on **11th Gen Intel Core i5-1135G7 (4C/8T)**, **7.7 GB RAM**, **Intel Iris Xe Graphics (integrated, Vulkan0)**, on **battery**, with **`Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`** (`ctx = 2048`, auto threads `4 gen / 8 batch`):
+Measured on **11th Gen Intel Core i5-1135G7 (4C/8T)**, **7.7 GB RAM**, **Intel Iris Xe Graphics (integrated, Vulkan0)**, with **`Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`** (`ctx = 2048`, auto threads `4 gen / 8 batch`):
+
+### AC Power (Plugged In — `MaxTokens: 64`, `Budget: 60s`)
+
+| Mode | Backend | `-ngl` | Load Time | Prompt Speed | Gen Speed | Turn Total | Process RAM |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **CPU *(recommended)*** | CPU | `0` | **`1.83 s`** | `122.9 t/s` | `13.5 t/s` | `5.28 s` | `1689 MB` |
+| Hybrid (`14/28`) | Vulkan | `14` | `3.85 s` | `92.4 t/s` | **`14.5 t/s`** | **`5.17 s`** | `1433 MB` |
+| GPU (Full) | Vulkan | `99` | `3.87 s` | **`123.7 t/s`** | `13.6 t/s` | `5.25 s` | **`1423 MB`** |
+
+### Battery Power (`MaxTokens: 96`)
 
 | Mode | Backend | `-ngl` | Load Time | Prompt Speed | Gen Speed | Turn Total | Process RAM |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -116,7 +128,7 @@ Measured on **11th Gen Intel Core i5-1135G7 (4C/8T)**, **7.7 GB RAM**, **Intel I
 | GPU (Full) | Vulkan | `99` | `12.43 s` | `43.1 t/s` | `13.2 t/s` | `8.94 s` | `1441 MB` |
 
 > [!NOTE]
-> **Why CPU wins on many integrated-GPU laptops:** An iGPU shares the exact same DDR4 memory bandwidth as the CPU. Here, `Hybrid (14/28)` finished only **0.4% faster** (`7.35 s` vs `7.38 s`) while taking **2.0× longer to load** (`5.44 s` vs `2.67 s`), and full Vulkan offload was **21% slower** (`8.94 s`). `benchmark-hardware.ps1` catches this automatically (<10% gain on an iGPU) and recommends **CPU** for faster startup and better battery life — while on **discrete GPUs** (NVIDIA/AMD/Arc) or stronger APUs where Vulkan/CUDA beats CPU, it automatically selects **Hybrid** or **Full GPU**.
+> **AC vs Battery takeaway on integrated GPUs:** On **AC power**, Vulkan `GPU (Full)` jumps nearly **3× faster** in prompt processing (`43.1` → `123.7 t/s`) and **3.2× faster** to load (`12.43 s` → `3.87 s`) while using **~266 MB less process RAM** than CPU. However, because `Hybrid (14/28)` only beats CPU by **2.1%** on AC (**0.4%** on battery) while taking **2.1× longer to load**, `benchmark-hardware.ps1` uses a smart iGPU threshold (`5%` on AC / `10%` on battery) and recommends **CPU** for the snappiest startup. On **discrete GPUs** (NVIDIA/AMD/Arc) or stronger APUs where GPU wins decisively, it automatically selects **Hybrid** or **Full GPU** — and you can press `[M]` anytime to switch modes manually.
 
 ### CPU Model Comparison (Measured on Auto Threads `-t 4 -tb 8`)
 
@@ -168,8 +180,9 @@ All `.gguf` files are stored in the project root (ignored by git). Extra `.gguf`
 | :---: | --- |
 | `1–N` | Launch the selected model immediately with auto cores and active mode |
 | `M` | Cycle compute mode: `Auto` → `CPU` → `Hybrid` → `GPU` |
-| `B` | Run `benchmark-hardware.ps1` (≤30s) and reload `hardware_profile.json` |
+| `B` | Run `benchmark-hardware.ps1` and auto-detect the best mode/cores for this PC |
 | `D` | Launch `download-models.ps1` and refresh the model list |
+| `R` | Launch `download-runtime.ps1` to install/update CPU or Vulkan GPU runtimes |
 | `0` | Exit |
 
 ### In-Chat Commands
@@ -243,7 +256,7 @@ flowchart TD
 
 - **`llama-server.exe not found`**: Run `.\download-runtime.ps1 -Both` (or `-Cpu` / `-Vulkan`).
 - **Hybrid / GPU slower than CPU**: Normal on integrated GPUs sharing DDR4 RAM — run `.\benchmark-hardware.ps1` so `hardware_profile.json` picks the fastest mode for your laptop.
-- **Benchmark stops early**: By design, `benchmark-hardware.ps1` enforces a 30-second budget (`-MaxSeconds 30`) to save laptop battery. Run `.\benchmark-hardware.ps1 -MaxSeconds 90 -MaxTokens 96` on AC power for a deeper test.
+- **Benchmark stops early**: `benchmark-hardware.ps1` auto-scales its budget to **30s on Battery** and **60s on AC**. Override anytime with `.\benchmark-hardware.ps1 -MaxSeconds 90 -MaxTokens 96`.
 - **Verbose startup diagnostics**: Run `$env:LLM_VERBOSE = "1"; .\run.bat`.
 - **Two instances at once**: Supported — each session uses its own free port (`18080–18099`) and per-port temp files (`server_out_<port>.tmp`, `server_err_<port>.tmp`, `memoria_sessao_<port>.tmp`).
 

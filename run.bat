@@ -1,6 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
+set "LLM_CLI_ARGS=%*"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=(Get-Content -LiteralPath '%~f0' -Raw -Encoding UTF8) -split '(?m)^#===PS===\s*$',2; iex $s[1]"
 set "RC=%errorlevel%"
 if not "%RC%"=="0" (
@@ -14,6 +15,7 @@ $baseDir         = (Get-Location).Path
 $profilePath     = Join-Path $baseDir "hardware_profile.json"
 $benchScript     = Join-Path $baseDir "benchmark-hardware.ps1"
 $downloadScript  = Join-Path $baseDir "download-models.ps1"
+$runtimeScript   = Join-Path $baseDir "download-runtime.ps1"
 $ctxTrimPct      = 0.80
 $maxTurnosJanela = 6
 $maxNotasResumo  = 8
@@ -75,29 +77,44 @@ $verboseLogs    = ($env:LLM_VERBOSE -eq "1")
 $explicitNgl    = -not [string]::IsNullOrWhiteSpace($env:LLM_GPU_LAYERS)
 $envGpuLayers   = Get-EnvInt -Name "LLM_GPU_LAYERS" -Default 0 -Min 0 -Max 999
 
-# Dual runtime detection: CPU + best available GPU build
-$cpuRuntimeExe = Join-Path $baseDir "runtime-cpu\llama-server.exe"
-$hasCpuRuntime = Test-Path -LiteralPath $cpuRuntimeExe
-
-$gpuCandidates = @(
-    @{ Path = (Join-Path $baseDir "runtime-cuda\llama-server.exe");   Backend = "CUDA" },
-    @{ Path = (Join-Path $baseDir "runtime-vulkan\llama-server.exe"); Backend = "Vulkan" },
-    @{ Path = (Join-Path $baseDir "runtime-gpu\llama-server.exe");    Backend = "GPU" }
-)
+# Dual runtime detection helper (supports live reload after [R])
+$cpuRuntimeExe  = Join-Path $baseDir "runtime-cpu\llama-server.exe"
+$hasCpuRuntime  = $false
 $gpuRuntimeExe  = $null
 $gpuBackendName = $null
 $gpuDevices     = @()
-foreach ($cand in $gpuCandidates) {
-    if (Test-Path -LiteralPath $cand.Path) {
-        $devs = Get-ServerGpuDevices -ExePath $cand.Path
-        if ($devs.Count -gt 0) {
-            $gpuRuntimeExe  = $cand.Path
-            $gpuBackendName = $cand.Backend
-            $gpuDevices     = $devs
-            break
+$runtimesTxt    = ""
+
+function Refresh-Runtimes {
+    $script:hasCpuRuntime  = Test-Path -LiteralPath $script:cpuRuntimeExe
+    $script:gpuRuntimeExe  = $null
+    $script:gpuBackendName = $null
+    $script:gpuDevices     = @()
+
+    $gpuCandidates = @(
+        @{ Path = (Join-Path $script:baseDir "runtime-cuda\llama-server.exe");   Backend = "CUDA" },
+        @{ Path = (Join-Path $script:baseDir "runtime-vulkan\llama-server.exe"); Backend = "Vulkan" },
+        @{ Path = (Join-Path $script:baseDir "runtime-gpu\llama-server.exe");    Backend = "GPU" }
+    )
+    foreach ($cand in $gpuCandidates) {
+        if (Test-Path -LiteralPath $cand.Path) {
+            $devs = Get-ServerGpuDevices -ExePath $cand.Path
+            if ($devs.Count -gt 0) {
+                $script:gpuRuntimeExe  = $cand.Path
+                $script:gpuBackendName = $cand.Backend
+                $script:gpuDevices     = $devs
+                break
+            }
         }
     }
+
+    $rtList = @()
+    if ($script:hasCpuRuntime) { $rtList += "CPU" }
+    if ($script:gpuRuntimeExe) { $rtList += $script:gpuBackendName }
+    $script:runtimesTxt = $rtList -join " + "
 }
+
+Refresh-Runtimes
 
 if (-not $hasCpuRuntime -and -not $gpuRuntimeExe) {
     Write-Host "llama-server.exe not found in runtime-cpu, runtime-vulkan, runtime-cuda, or runtime-gpu." -ForegroundColor Red
@@ -203,6 +220,19 @@ function Load-HardwareProfile {
 }
 
 $hwProfile   = Load-HardwareProfile
+
+function Apply-AutoThreads {
+    if (-not [string]::IsNullOrWhiteSpace($env:LLM_THREADS)) { return }
+    if ($script:hwProfile -and $script:hwProfile.recommended_threads_gen -and $script:hwProfile.recommended_threads_batch) {
+        $script:threadsGen   = [Math]::Max(1, [Math]::Min($script:maxThreads, [int]$script:hwProfile.recommended_threads_gen))
+        $script:threadsBatch = [Math]::Max(1, [Math]::Min($script:maxThreads, [int]$script:hwProfile.recommended_threads_batch))
+    } else {
+        $script:threadsGen   = $script:physicalCores
+        $script:threadsBatch = $script:maxThreads
+    }
+}
+Apply-AutoThreads
+
 $computeMode = if (-not [string]::IsNullOrWhiteSpace($env:LLM_MODE) -and $env:LLM_MODE.ToLowerInvariant() -in @("auto","cpu","hybrid","gpu")) {
     $env:LLM_MODE.ToLowerInvariant()
 } else {
@@ -269,11 +299,6 @@ function Resolve-ComputePlan {
         }
     }
 }
-
-$runtimesList = @()
-if ($hasCpuRuntime) { $runtimesList += "CPU" }
-if ($gpuRuntimeExe) { $runtimesList += $gpuBackendName }
-$runtimesTxt = $runtimesList -join " + "
 
 # Resolve system prompt source: system_prompt.md > memoria.md > built-in default
 $sysPromptPath = Join-Path $baseDir "system_prompt.md"
@@ -533,6 +558,19 @@ function Invoke-ChatStream {
     }
 }
 
+# Support CLI flag: run.bat --bench / run.bat -b
+if (-not [string]::IsNullOrWhiteSpace($env:LLM_CLI_ARGS) -and $env:LLM_CLI_ARGS -match '(^|\s)(--bench|-b)(\s|$)') {
+    if (Test-Path -LiteralPath $benchScript) {
+        Write-Host ""
+        & $benchScript -Ctx $ctxSize
+        $hwProfile = Load-HardwareProfile
+        Apply-AutoThreads
+        Write-Host ""
+    } else {
+        Write-Host "benchmark-hardware.ps1 not found." -ForegroundColor Red
+    }
+}
+
 $exitApp = $false
 $modelos = Load-ModelCatalog
 
@@ -551,26 +589,38 @@ while (-not $exitApp) {
         $gpuHdr = if ($gpuName) { "$gpuName ($gpuType)" } else { "None detected" }
         $sep = "=" * 96
 
+        $modeBadge = $plan.Source
+        if ($computeMode -eq "auto" -and $hwProfile -and $null -ne $hwProfile.recommended_gen_tps -and $null -ne $hwProfile.recommended_prompt_tps) {
+            $pwrTag = if ($hwProfile.power_source) { " on $($hwProfile.power_source)" } else { "" }
+            $modeBadge = ("benchmarked{0}: {1} t/s gen | {2} t/s prompt" -f $pwrTag, ([double]$hwProfile.recommended_gen_tps).ToString("0.0", $inv), ([double]$hwProfile.recommended_prompt_tps).ToString("0.0", $inv))
+        }
+
         try { Clear-Host } catch {}
         Write-Host $sep -ForegroundColor Cyan
         Write-Host "                          LOCAL LLAMA-SERVER  |  MODEL LAUNCHER" -ForegroundColor Cyan
         Write-Host ("       CPU: {0} cores / {1} threads (auto: {2} gen / {3} batch)  |  Ctx: {4}{5}" -f $physicalCores, $maxThreads, $threadsGen, $threadsBatch, $ctxSize, $ramInfoTxt) -ForegroundColor DarkCyan
         Write-Host ("       GPU: {0}  |  Runtimes: {1}" -f $gpuHdr, $runtimesTxt) -ForegroundColor DarkCyan
-        Write-Host ("       Mode: {0} -> {1} ({2})  |  Models: {3}/{4} installed" -f $modeLabelCap, $plan.Label, $plan.Source, $installedCount, $modelos.Count) -ForegroundColor DarkCyan
+        Write-Host ("       Mode: {0} -> {1} ({2})" -f $modeLabelCap, $plan.Label, $modeBadge) -ForegroundColor DarkCyan
+        Write-Host ("       Models: {0}/{1} installed" -f $installedCount, $modelos.Count) -ForegroundColor DarkCyan
         Write-Host $sep -ForegroundColor Cyan
+
+        if (-not $hwProfile) {
+            Write-Host "  Tip: No hardware benchmark yet — press [B] to auto-detect the best CPU/Hybrid/GPU setup!" -ForegroundColor Yellow
+        }
 
         Show-MenuGroup -List $modelos -Title "Standard Models (censored)" -TitleColor "Green" -Filter "censored"
         Show-MenuGroup -List $modelos -Title "Uncensored Models (abliterated / Dolphin)" -TitleColor "Magenta" -Filter "uncensored"
 
         Write-Host ""
         Write-Host ("  [ M] Compute Mode: {0} (cycles Auto / CPU / Hybrid / GPU)" -f $modeLabelCap) -ForegroundColor Yellow
-        Write-Host "  [ B] Benchmark Hardware (CPU vs Hybrid vs GPU, <=30s)" -ForegroundColor Cyan
+        Write-Host "  [ B] Benchmark & Auto-Detect Best Hardware (CPU / Hybrid / GPU)" -ForegroundColor Cyan
         Write-Host "  [ D] Download Models (download-models.ps1)" -ForegroundColor DarkCyan
+        Write-Host "  [ R] Install / Update Runtime (download-runtime.ps1)" -ForegroundColor DarkCyan
         Write-Host "  [ 0] Exit" -ForegroundColor DarkGray
         Write-Host $sep -ForegroundColor Cyan
         Write-Host ""
 
-        $choice = Read-Host "Select option (1-$($modelos.Count), M, B, D, or 0 to exit)"
+        $choice = Read-Host "Select option (1-$($modelos.Count), M, B, D, R, or 0 to exit)"
         if ($null -eq $choice) { $exitApp = $true; break }
         $cTrim = $choice.Trim()
         $cUp   = $cTrim.ToUpperInvariant()
@@ -587,10 +637,24 @@ while (-not $exitApp) {
                 Write-Host ""
                 & $benchScript -Ctx $ctxSize
                 $hwProfile = Load-HardwareProfile
+                Apply-AutoThreads
                 Write-Host ""
                 [void](Read-Host "Press Enter to return to menu")
             } else {
                 Write-Host "benchmark-hardware.ps1 not found." -ForegroundColor Red
+                Start-Sleep -Seconds 2
+            }
+            continue
+        }
+        if ($cUp -eq "R") {
+            if (Test-Path -LiteralPath $runtimeScript) {
+                Write-Host ""
+                & $runtimeScript
+                Refresh-Runtimes
+                Write-Host ""
+                [void](Read-Host "Press Enter to return to menu")
+            } else {
+                Write-Host "download-runtime.ps1 not found." -ForegroundColor Red
                 Start-Sleep -Seconds 2
             }
             continue
@@ -622,7 +686,7 @@ while (-not $exitApp) {
                 Start-Sleep -Seconds 2
             }
         } else {
-            Write-Host "Invalid option. Enter 1-$($modelos.Count), M, B, D, or 0." -ForegroundColor Yellow
+            Write-Host "Invalid option. Enter 1-$($modelos.Count), M, B, D, R, or 0." -ForegroundColor Yellow
             Start-Sleep -Seconds 1
         }
     }

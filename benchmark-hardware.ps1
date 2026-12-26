@@ -2,8 +2,8 @@ param(
     [string]$Model,
     [int]$Ctx = 2048,
     [int]$Port = 18095,
-    [int]$MaxTokens = 32,
-    [int]$MaxSeconds = 30,
+    [int]$MaxTokens = 0,
+    [int]$MaxSeconds = 0,
     [switch]$NoSave
 )
 
@@ -169,13 +169,20 @@ if (-not [string]::IsNullOrWhiteSpace($Model)) {
     }
 }
 
+if ($MaxTokens -le 0) {
+    $MaxTokens = if ($powerSource -eq "Battery") { 32 } else { 64 }
+}
+if ($MaxSeconds -le 0) {
+    $MaxSeconds = if ($powerSource -eq "Battery") { 30 } else { 60 }
+}
+
 $modelSizeMB = [Math]::Round($modelFile.Length / 1MB, 1)
 
 Write-Host "===========================================================================================" -ForegroundColor Cyan
 Write-Host "                LOCAL-LLM  |  HARDWARE BENCHMARK (CPU vs HYBRID vs GPU)" -ForegroundColor Cyan
 Write-Host "===========================================================================================" -ForegroundColor Cyan
 Write-Host ("  CPU:     {0} ({1} cores / {2} threads)" -f $cpuName, $physicalCores, $logicalThreads) -ForegroundColor Gray
-Write-Host ("  Power:   {0}  |  Budget: {1}s max (battery-friendly)" -f $powerSource, $MaxSeconds) -ForegroundColor Gray
+Write-Host ("  Power:   {0}  |  Budget: {1}s max  |  MaxTokens: {2}" -f $powerSource, $MaxSeconds, $MaxTokens) -ForegroundColor Gray
 Write-Host ("  RAM:     {0} GB free / {1} GB total" -f $freeRamGB.ToString("0.0", $inv), $totalRamGB.ToString("0.0", $inv)) -ForegroundColor Gray
 Write-Host ("  GPU:     {0} ({1})" -f $gpuName, $gpuType) -ForegroundColor Gray
 Write-Host ("  Model:   {0} ({1} MB)  |  Ctx: {2}  |  MaxTokens: {3}" -f $modelFile.Name, $modelSizeMB.ToString("0.0", $inv), $Ctx, $MaxTokens) -ForegroundColor Gray
@@ -196,20 +203,22 @@ function Run-BenchCase {
         [string]$ModeLabel,
         [string]$ExePath,
         [string]$BackendName,
-        [int]$Ngl
+        [int]$Ngl,
+        [int]$ThreadsGen = $physicalCores,
+        [int]$ThreadsBatch = $logicalThreads
     )
     $p = Find-FreePort -StartPort $Port
     $outTmp = Join-Path $baseDir "bench_out_$p.tmp"
     $errTmp = Join-Path $baseDir "bench_err_$p.tmp"
     Remove-Item -LiteralPath $outTmp, $errTmp -Force -ErrorAction SilentlyContinue
 
-    Write-Host ("  Testing {0,-18} [{1,-6} ngl={2,2}] ..." -f $ModeLabel, $BackendName, $Ngl) -NoNewline -ForegroundColor Yellow
+    Write-Host ("  Testing {0,-18} [{1,-6} ngl={2,2} t={3}/{4}] ..." -f $ModeLabel, $BackendName, $Ngl, $ThreadsGen, $ThreadsBatch) -NoNewline -ForegroundColor Yellow
 
     $srvArgs = @(
         "-m", "`"$($modelFile.FullName)`"",
         "-c", "$Ctx",
-        "-t", "$physicalCores",
-        "-tb", "$logicalThreads",
+        "-t", "$ThreadsGen",
+        "-tb", "$ThreadsBatch",
         "-ngl", "$Ngl",
         "-np", "1",
         "--no-ui",
@@ -247,6 +256,7 @@ function Run-BenchCase {
             Write-Host " FAILED (server did not start)" -ForegroundColor Red
             return [PSCustomObject]@{
                 ModeKey = $ModeKey; Mode = $ModeLabel; Backend = $BackendName; NGL = $Ngl
+                ThreadsGen = $ThreadsGen; ThreadsBatch = $ThreadsBatch
                 LoadSec = 0.0; PromptMs = 0.0; PromptTps = 0.0; GenMs = 0.0; GenTps = 0.0
                 TotalSec = 9999.0; RamMB = 0; Layers = 0; Status = "FAILED"
             }
@@ -318,24 +328,27 @@ function Run-BenchCase {
             $totS.ToString("0.00", $inv)) -ForegroundColor Green
 
         return [PSCustomObject]@{
-            ModeKey   = $ModeKey
-            Mode      = $ModeLabel
-            Backend   = $BackendName
-            NGL       = $Ngl
-            LoadSec   = [Math]::Round($loadSw.Elapsed.TotalSeconds, 2)
-            PromptMs  = [Math]::Round($pMs, 1)
-            PromptTps = [Math]::Round($pTps, 1)
-            GenMs     = [Math]::Round($gMs, 1)
-            GenTps    = [Math]::Round($gTps, 1)
-            TotalSec  = [Math]::Round($totS, 2)
-            RamMB     = $ramMB
-            Layers    = $detectedLayers
-            Status    = "OK"
+            ModeKey      = $ModeKey
+            Mode         = $ModeLabel
+            Backend      = $BackendName
+            NGL          = $Ngl
+            ThreadsGen   = $ThreadsGen
+            ThreadsBatch = $ThreadsBatch
+            LoadSec      = [Math]::Round($loadSw.Elapsed.TotalSeconds, 2)
+            PromptMs     = [Math]::Round($pMs, 1)
+            PromptTps    = [Math]::Round($pTps, 1)
+            GenMs        = [Math]::Round($gMs, 1)
+            GenTps       = [Math]::Round($gTps, 1)
+            TotalSec     = [Math]::Round($totS, 2)
+            RamMB        = $ramMB
+            Layers       = $detectedLayers
+            Status       = "OK"
         }
     } catch {
         Write-Host (" FAILED ({0})" -f $_.Exception.Message) -ForegroundColor Red
         return [PSCustomObject]@{
             ModeKey = $ModeKey; Mode = $ModeLabel; Backend = $BackendName; NGL = $Ngl
+            ThreadsGen = $ThreadsGen; ThreadsBatch = $ThreadsBatch
             LoadSec = 0.0; PromptMs = 0.0; PromptTps = 0.0; GenMs = 0.0; GenTps = 0.0
             TotalSec = 9999.0; RamMB = 0; Layers = 0; Status = "FAILED"
         }
@@ -353,36 +366,39 @@ $results = [System.Collections.Generic.List[object]]::new()
 
 # 1. CPU baseline (prefer dedicated runtime-cpu if present)
 $cpuRunExe = if ($hasCpuRuntime) { $cpuExe } else { $gpuExe }
-$cpuRes = Run-BenchCase -ModeKey "cpu" -ModeLabel "CPU" -ExePath $cpuRunExe -BackendName "CPU" -Ngl 0
+$cpuRes = Run-BenchCase -ModeKey "cpu" -ModeLabel "CPU" -ExePath $cpuRunExe -BackendName "CPU" -Ngl 0 -ThreadsGen $physicalCores -ThreadsBatch $logicalThreads
 $results.Add($cpuRes)
 
-# 2. Hybrid (50% GPU) and 3. Full GPU (if GPU runtime available and within time budget)
+# 2. Hybrid (50% GPU) and 3. Full GPU (if GPU runtime available), else CPU thread comparison
 if ($gpuExe) {
     $totalLayers = if ($cpuRes.Layers -gt 0) { $cpuRes.Layers } else { 28 }
     $hybridNgl   = [Math]::Max(4, [int][Math]::Round($totalLayers / 2.0))
 
     $gpuFullRes = $null
     if ($benchSw.Elapsed.TotalSeconds -lt ($MaxSeconds - 4)) {
-        $gpuFullRes = Run-BenchCase -ModeKey "gpu" -ModeLabel "GPU (Full)" -ExePath $gpuExe -BackendName $gpuBackend -Ngl 99
+        $gpuFullRes = Run-BenchCase -ModeKey "gpu" -ModeLabel "GPU (Full)" -ExePath $gpuExe -BackendName $gpuBackend -Ngl 99 -ThreadsGen $physicalCores -ThreadsBatch $logicalThreads
         if ($gpuFullRes.Layers -gt 0 -and $cpuRes.Layers -eq 0) {
             $totalLayers = $gpuFullRes.Layers
             $hybridNgl   = [Math]::Max(4, [int][Math]::Round($totalLayers / 2.0))
         }
     } else {
-        Write-Host ("[SKIP] Time budget ({0}s) reached; skipping GPU (Full) to save battery." -f $MaxSeconds) -ForegroundColor Yellow
+        Write-Host ("[SKIP] Time budget ({0}s) reached; skipping GPU (Full)." -f $MaxSeconds) -ForegroundColor Yellow
     }
 
     if ($benchSw.Elapsed.TotalSeconds -lt ($MaxSeconds - 4)) {
         $hybridLabel = "Hybrid ($hybridNgl/$totalLayers)"
-        $hybridRes = Run-BenchCase -ModeKey "hybrid" -ModeLabel $hybridLabel -ExePath $gpuExe -BackendName $gpuBackend -Ngl $hybridNgl
+        $hybridRes = Run-BenchCase -ModeKey "hybrid" -ModeLabel $hybridLabel -ExePath $gpuExe -BackendName $gpuBackend -Ngl $hybridNgl -ThreadsGen $physicalCores -ThreadsBatch $logicalThreads
         $results.Add($hybridRes)
     } else {
-        Write-Host ("[SKIP] Time budget ({0}s) reached; skipping Hybrid to save battery." -f $MaxSeconds) -ForegroundColor Yellow
+        Write-Host ("[SKIP] Time budget ({0}s) reached; skipping Hybrid." -f $MaxSeconds) -ForegroundColor Yellow
     }
 
     if ($gpuFullRes) {
         $results.Add($gpuFullRes)
     }
+} elseif ($logicalThreads -gt $physicalCores -and $benchSw.Elapsed.TotalSeconds -lt ($MaxSeconds - 4)) {
+    $cpuAllRes = Run-BenchCase -ModeKey "cpu" -ModeLabel "CPU (all threads)" -ExePath $cpuRunExe -BackendName "CPU" -Ngl 0 -ThreadsGen $logicalThreads -ThreadsBatch $logicalThreads
+    $results.Add($cpuAllRes)
 }
 
 Write-Host ""
@@ -412,6 +428,9 @@ $cpuBaseline = $okResults | Where-Object { $_.ModeKey -eq "cpu" } | Select-Objec
 
 $memoryTradeoff = $false
 $igpuMinorGain  = $false
+$igpuMinSpeedup = if ($powerSource -eq "Battery") { 1.10 } else { 1.05 }
+$igpuMinPct     = [Math]::Round(($igpuMinSpeedup - 1.0) * 100)
+
 if ($cpuBaseline -and $winner.ModeKey -ne "cpu") {
     $turnSpeedup   = ($cpuBaseline.TotalSec / $winner.TotalSec)
     $promptSpeedup = if ($cpuBaseline.PromptTps -gt 0) { $winner.PromptTps / $cpuBaseline.PromptTps } else { 1.0 }
@@ -420,14 +439,14 @@ if ($cpuBaseline -and $winner.ModeKey -ne "cpu") {
     $loadRatio     = if ($cpuBaseline.LoadSec -gt 0) { $winner.LoadSec / $cpuBaseline.LoadSec } else { 1.0 }
     $pctGain       = [Math]::Round(($turnSpeedup - 1.0) * 100.0, 1)
 
-    if ($gpuType -eq "integrated" -and $turnSpeedup -lt 1.10) {
+    if ($gpuType -eq "integrated" -and $turnSpeedup -lt $igpuMinSpeedup -and $loadRatio -gt 1.15) {
         $igpuMinorGain = $true
         $origWinner = $winner
         $winner = $cpuBaseline
         Write-Host ""
         Write-Host ("=== Recommendation: CPU (-ngl 0) [smart iGPU verdict] ===") -ForegroundColor Green
-        Write-Host ("  Note (iGPU): {0} was only {1}% faster than CPU while taking {2}x longer to load and using the integrated GPU." -f $origWinner.Mode, $pctGain.ToString("0.0", $inv), $loadRatio.ToString("0.0", $inv)) -ForegroundColor Yellow
-        Write-Host "  Recommending CPU for faster startup and better laptop battery life (press [M] in run.bat to test Hybrid/GPU anytime)." -ForegroundColor DarkCyan
+        Write-Host ("  Note (iGPU): {0} was only {1}% faster than CPU (threshold: {2}% on {3}) while taking {4}x longer to load." -f $origWinner.Mode, $pctGain.ToString("0.0", $inv), $igpuMinPct, $powerSource, $loadRatio.ToString("0.0", $inv)) -ForegroundColor Yellow
+        Write-Host "  Recommending CPU for faster startup and efficiency (press [M] in run.bat to test Hybrid/GPU anytime)." -ForegroundColor DarkCyan
     } elseif ($gpuType -eq "integrated" -and $totalRamGB -le 8.5 -and $turnSpeedup -lt 1.05 -and $ramDiff -gt 300) {
         $memoryTradeoff = $true
         $origWinner = $winner
@@ -448,7 +467,7 @@ if ($cpuBaseline -and $winner.ModeKey -ne "cpu") {
     }
 } else {
     Write-Host ""
-    Write-Host ("=== Recommendation: {0} ({1}, -ngl {2}) ===" -f $winner.Mode, $winner.Backend, $winner.NGL) -ForegroundColor Green
+    Write-Host ("=== Recommendation: {0} ({1}, -ngl {2}, t={3}/{4}) ===" -f $winner.Mode, $winner.Backend, $winner.NGL, $winner.ThreadsGen, $winner.ThreadsBatch) -ForegroundColor Green
     if ($cpuBaseline -and $okResults.Count -gt 1) {
         $bestGpu = $okResults | Where-Object { $_.ModeKey -ne "cpu" } | Sort-Object TotalSec | Select-Object -First 1
         if ($bestGpu) {
@@ -463,6 +482,7 @@ if (-not $NoSave) {
         generated_at              = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
         power_source              = $powerSource
         max_seconds               = $MaxSeconds
+        max_tokens                = $MaxTokens
         cpu                       = $cpuName
         physical_cores            = $physicalCores
         logical_threads           = $logicalThreads
@@ -473,8 +493,12 @@ if (-not $NoSave) {
         recommended_mode          = $winner.ModeKey
         recommended_backend       = $winner.Backend
         recommended_ngl           = [int]$winner.NGL
-        recommended_threads_gen   = $physicalCores
-        recommended_threads_batch = $logicalThreads
+        recommended_threads_gen   = [int]$winner.ThreadsGen
+        recommended_threads_batch = [int]$winner.ThreadsBatch
+        recommended_load_sec      = $winner.LoadSec
+        recommended_prompt_tps    = $winner.PromptTps
+        recommended_gen_tps       = $winner.GenTps
+        recommended_total_sec     = $winner.TotalSec
         igpu_minor_gain_override  = $igpuMinorGain
         memory_tradeoff_applied   = $memoryTradeoff
         results                   = @($results | ForEach-Object {
