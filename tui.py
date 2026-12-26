@@ -39,11 +39,21 @@ import model_benchmark as mb
 SCRIPT_DIR = Path(__file__).resolve().parent
 BASE_DIR = Path(os.environ.get("LOCAL_LLM_DIR") or SCRIPT_DIR).resolve()
 PROFILE_PATH = BASE_DIR / "hardware_profile.json"
-BENCH_SCRIPT = BASE_DIR / ("benchmark-hardware.sh" if sys.platform == "darwin" else "benchmark-hardware.ps1")
+BENCH_SCRIPT = BASE_DIR / ("benchmark-hardware.ps1" if os.name == "nt" else "benchmark-hardware.sh")
 
 
 def _runtime_script_name() -> str:
-    return "./download-runtime.sh" if sys.platform == "darwin" else "download-runtime.ps1"
+    return "download-runtime.ps1" if os.name == "nt" else "./download-runtime.sh"
+
+
+def _server_subprocess_env(exe_path: Path) -> dict[str, str] | None:
+    if not sys.platform.startswith("linux"):
+        return None
+    env = os.environ.copy()
+    lib_dir = str(exe_path.parent)
+    prev = env.get("LD_LIBRARY_PATH", "")
+    env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else lib_dir
+    return env
 
 CURATED_MODELS: list[dict[str, str]] = [
     # Standard (censored / aligned)
@@ -142,6 +152,9 @@ def _query_server_gpu_devices(exe_path: Path) -> list[str]:
         "timeout": 8,
         "errors": "replace",
     }
+    env = _server_subprocess_env(exe_path)
+    if env is not None:
+        kwargs["env"] = env
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
@@ -270,6 +283,74 @@ def detect_hardware() -> dict[str, Any]:
             discrete = [g for g in display_models if RX_DISCRETE_GPU.search(g)]
             gpu_name = discrete[0] if discrete else display_models[0]
             gpu_type = "discrete" if discrete else "integrated"
+    elif sys.platform.startswith("linux"):
+        def _run_linux(cmd: list[str], timeout: int = 5) -> str:
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, errors="replace")
+                return res.stdout.strip() if res.returncode == 0 else ""
+            except Exception:
+                return ""
+
+        try:
+            cpuinfo = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
+            for key in ("model name", "Model", "Hardware"):
+                m = re.search(rf"^{re.escape(key)}\s*:\s*(.+)$", cpuinfo, re.MULTILINE)
+                if m:
+                    cpu_name = m.group(1).strip()
+                    break
+        except Exception:
+            pass
+
+        lscpu_out = _run_linux(["lscpu", "-p=CORE,SOCKET"])
+        if lscpu_out:
+            cores: set[str] = set()
+            threads = 0
+            for ln in lscpu_out.splitlines():
+                if ln.startswith("#") or not ln.strip():
+                    continue
+                threads += 1
+                cores.add(ln.strip())
+            if cores:
+                physical = max(1, len(cores))
+            if threads > 0:
+                logical = max(1, threads)
+        elif cpu_name == "Unknown CPU":
+            lscpu_txt = _run_linux(["lscpu"])
+            m = re.search(r"^Model name:\s*(.+)$", lscpu_txt, re.MULTILINE)
+            if m:
+                cpu_name = m.group(1).strip()
+
+        try:
+            meminfo = Path("/proc/meminfo").read_text(encoding="utf-8", errors="replace")
+            mt = re.search(r"^MemTotal:\s*(\d+)\s*kB", meminfo, re.MULTILINE)
+            ma = re.search(r"^MemAvailable:\s*(\d+)\s*kB", meminfo, re.MULTILINE)
+            if mt:
+                total_ram_gb = round(int(mt.group(1)) / (1024**2), 1)
+            if ma:
+                free_ram_gb = round(int(ma.group(1)) / (1024**2), 1)
+        except Exception:
+            pass
+
+        nv_out = _run_linux(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"])
+        if nv_out:
+            nv_lines = [ln.strip() for ln in nv_out.splitlines() if ln.strip()]
+            if nv_lines:
+                gpu_name = nv_lines[0]
+                gpu_type = "discrete"
+        else:
+            lspci_out = _run_linux(["lspci"])
+            if lspci_out:
+                gpus = []
+                for ln in lspci_out.splitlines():
+                    if re.search(r"VGA compatible controller|3D controller|Display controller", ln, re.IGNORECASE):
+                        parts = ln.split(":", 2)
+                        name = parts[2].strip() if len(parts) >= 3 else ln.strip()
+                        if name:
+                            gpus.append(name)
+                if gpus:
+                    discrete = [g for g in gpus if RX_DISCRETE_GPU.search(g)]
+                    gpu_name = discrete[0] if discrete else gpus[0]
+                    gpu_type = "discrete" if discrete else "integrated"
 
     return {
         "cpu_name": cpu_name,
@@ -315,7 +396,17 @@ def detect_runtimes() -> dict[str, Any]:
             devs = _query_server_gpu_devices(brew_path)
             if devs:
                 gpu_exe = brew_path
-                gpu_backend = "Metal" if sys.platform == "darwin" else "GPU"
+                joined = " ".join(devs).upper()
+                if sys.platform == "darwin":
+                    gpu_backend = "Metal"
+                elif "CUDA" in joined:
+                    gpu_backend = "CUDA"
+                elif "VULKAN" in joined:
+                    gpu_backend = "Vulkan"
+                elif "ROCM" in joined:
+                    gpu_backend = "ROCm"
+                else:
+                    gpu_backend = "GPU"
                 gpu_devices = devs
             cpu_exe = brew_path
             has_cpu = True
@@ -1277,6 +1368,9 @@ class LocalLLMTui(App[None]):
             out_f = open(out_log, "wb")
             err_f = open(err_log, "wb")
             kwargs: dict[str, Any] = {"stdout": out_f, "stderr": err_f}
+            env = _server_subprocess_env(plan.exe)
+            if env is not None:
+                kwargs["env"] = env
             if os.name == "nt":
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             proc = subprocess.Popen(cmd, **kwargs)
@@ -2358,8 +2452,9 @@ class LocalLLMTui(App[None]):
 
     def action_run_benchmark(self) -> None:
         bench_script = BENCH_SCRIPT
-        if not bench_script.is_file() and sys.platform == "darwin":
-            alt = SCRIPT_DIR / "macos" / "benchmark-hardware.sh"
+        if not bench_script.is_file() and os.name != "nt":
+            sub_dir = "macos" if sys.platform == "darwin" else "linux"
+            alt = SCRIPT_DIR / sub_dir / "benchmark-hardware.sh"
             if alt.is_file():
                 bench_script = alt
         if not bench_script.is_file():
@@ -2369,7 +2464,7 @@ class LocalLLMTui(App[None]):
             self.notify("Wait for the current operation to finish.", severity="warning")
             return
         with self.suspend():
-            if sys.platform == "darwin":
+            if os.name != "nt":
                 subprocess.run(["bash", str(bench_script), "--ctx", str(self.ctx_size)])
             else:
                 subprocess.run(

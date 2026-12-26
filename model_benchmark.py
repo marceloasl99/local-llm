@@ -300,6 +300,16 @@ def _find_free_port(start_port: int) -> int:
     raise RuntimeError(f"No free port found near {start_port}.")
 
 
+def _server_subprocess_env(exe_path: Path) -> dict[str, str] | None:
+    if not sys.platform.startswith("linux"):
+        return None
+    env = os.environ.copy()
+    lib_dir = str(exe_path.parent)
+    prev = env.get("LD_LIBRARY_PATH", "")
+    env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else lib_dir
+    return env
+
+
 def find_default_server_exe(base_dir: Path = BASE_DIR) -> Path | None:
     exe_name = "llama-server.exe" if os.name == "nt" else "llama-server"
     search_roots = [base_dir]
@@ -350,7 +360,7 @@ def run_multi_model_benchmark(
     if server_exe is None:
         server_exe = find_default_server_exe(base_dir)
     if server_exe is None or not server_exe.is_file():
-        hint = "./download-runtime.sh" if sys.platform == "darwin" else "download-runtime.ps1"
+        hint = "download-runtime.ps1" if os.name == "nt" else "./download-runtime.sh"
         exe_label = "llama-server" if os.name != "nt" else "llama-server.exe"
         raise RuntimeError(f"{exe_label} not found. Run {hint} first.")
 
@@ -434,6 +444,9 @@ def run_multi_model_benchmark(
             out_f = open(out_log, "wb")
             err_f = open(err_log, "wb")
             kwargs: dict[str, Any] = {"stdout": out_f, "stderr": err_f}
+            env = _server_subprocess_env(server_exe)
+            if env is not None:
+                kwargs["env"] = env
             if os.name == "nt":
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             proc = subprocess.Popen(cmd, **kwargs)

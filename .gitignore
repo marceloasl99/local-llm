@@ -16,9 +16,10 @@ benchmark_report_*.txt
 system_prompt.md
 chat_*.md
 
-# Python cache
+# Python cache & virtual environments
 __pycache__/
 *.pyc
+.venv/
 
 # Temporary session and log files
 *.tmp

@@ -1,6 +1,6 @@
 # local-llm
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%26%20macOS-0078D4?logo=apple&logoColor=white)](#requirements)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?logo=linux&logoColor=white)](#requirements)
 [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)](#requirements)
 [![Backend](https://img.shields.io/badge/Backend-llama.cpp%20%7C%20Vulkan%20%7C%20CPU-orange)](#gpu-acceleration-vulkan--cuda)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -15,6 +15,7 @@ A lightweight Windows terminal launcher for running local `.gguf` language model
   <a href="#web-browser-ui--local-api">Browser &amp; Local API</a> •
   <a href="#quick-start">Quick Start</a> •
   <a href="#macos-support-macos">macOS</a> •
+  <a href="#linux-support-linux">Linux</a> •
   <a href="#hardware-benchmark-cpu-vs-hybrid-vs-integrated-gpu">Benchmark</a> •
   <a href="#model-catalog">Models</a> •
   <a href="#configuration">Configuration</a> •
@@ -436,6 +437,24 @@ chmod +x *.sh
 ```
 
 See [`macos/README.md`](macos/README.md) for Unified Memory tier tables, optional TUI setup, and troubleshooting.
+
+---
+
+## Linux Support (`/linux/`)
+
+A complete Linux port lives in [`linux/`](linux/) (`x86_64` and `arm64`, **CPU / Vulkan / NVIDIA CUDA**, PEP 668-safe `.venv`, and headless SSH/VPS support) with a **single-command `.git` auto-installer**:
+
+```bash
+git clone https://github.com/marceloasl99/local-llm.git && cd local-llm/linux && ./install.sh
+```
+
+Or fully unattended (auto-installs TUI venv, best runtime, starter model, benchmark, and `~/.local/bin/local-llm`):
+
+```bash
+git clone https://github.com/marceloasl99/local-llm.git && cd local-llm/linux && ./install.sh --yes
+```
+
+See [`linux/README.md`](linux/README.md) for `curl | bash` bootstrap, CUDA/Vulkan flags, headless API server setup, and distro troubleshooting.
 
 ---
 
